@@ -4,7 +4,7 @@ RUN dnf install -y cargo rustc gtk4-devel pkgconf-pkg-config gcc && dnf clean al
 WORKDIR /build
 COPY greeter/Cargo.toml ./Cargo.toml
 COPY greeter/src ./src
-RUN cargo build --release
+RUN CARGO_HOME=/tmp/cargo cargo build --release
 
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
