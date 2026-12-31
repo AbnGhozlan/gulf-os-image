@@ -43,3 +43,8 @@ RUN set -eux && \
     grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
     systemctl enable NetworkManager.service && \
     bootc container lint
+    RUN dnf install -y spice-vdagent wl-clipboard && \
+    dnf clean all && \
+    systemctl mask kmsconvt@.service && \
+    systemctl enable getty@tty1.service spice-vdagentd.service
+
