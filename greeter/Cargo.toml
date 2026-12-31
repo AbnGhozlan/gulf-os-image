@@ -1,0 +1,8 @@
+[package]
+name = "gulf-greeter"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gtk4 = { version = "0.9", features = ["v4_12"] }
+greetd_ipc = { version = "0.10", features = ["sync-codec"] }

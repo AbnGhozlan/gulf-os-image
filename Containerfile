@@ -1,3 +1,11 @@
+# المرحلة الأولى: بناء gulf-greeter بـ Rust + GTK4
+FROM quay.io/fedora/fedora-bootc:latest AS greeter-builder
+RUN dnf install -y cargo rustc gtk4-devel pkgconf-pkg-config gcc && dnf clean all
+WORKDIR /build
+COPY greeter/Cargo.toml ./Cargo.toml
+COPY greeter/src ./src
+RUN cargo build --release
+
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
@@ -48,3 +56,16 @@ RUN set -eux && \
     systemctl mask kmsconvt@.service && \
     systemctl enable getty@tty1.service spice-vdagentd.service
 
+
+# تثبيت greetd + cage + GTK4 ونسخ gulf-greeter
+RUN dnf install -y greetd cage gtk4 && \
+    dnf clean all
+
+COPY --from=greeter-builder /build/target/release/gulf-greeter /usr/bin/gulf-greeter
+COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
+
+# تفعيل شاشة الدخول على tty1 مع إبقاء tty2 كشبكة أمان (Ctrl+Alt+F2)
+RUN chmod 0755 /usr/bin/gulf-greeter && \
+    (systemctl disable getty@tty1.service || true) && \
+    systemctl enable greetd.service getty@tty2.service && \
+    systemctl set-default graphical.target
