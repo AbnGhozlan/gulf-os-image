@@ -1,7 +1,9 @@
 #%PAM-1.0
+auth       required     pam_env.so
 auth       sufficient   pam_unix.so
-auth       sufficient   pam_exec.so expose_authtok quiet /usr/libexec/gulf-pin-auth
-auth       required     pam_deny.so
+auth       [success=1 default=ignore] pam_exec.so expose_authtok quiet /usr/libexec/gulf-pin-auth
+auth       requisite    pam_deny.so
+auth       required     pam_permit.so
 
 account    required     pam_nologin.so
 account    include      system-auth

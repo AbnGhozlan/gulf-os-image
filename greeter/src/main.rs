@@ -119,7 +119,7 @@ fn authenticate_and_start(username: String, secret: String, mode: AuthMode) -> R
                 }
                 starting = true;
                 Request::StartSession {
-                    cmd: vec!["start-hyprland".to_string()],
+                    cmd: vec!["/usr/bin/gulf-session".to_string()],
                     env: vec![],
                 }
                 .write_to(&mut stream)

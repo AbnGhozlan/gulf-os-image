@@ -24,6 +24,9 @@ LABEL org.opencontainers.image.title="Gulf OS 0.1 (Atomic)" \
       org.opencontainers.image.description="Minimal atomic Gulf OS base image built on Fedora bootc" \
       org.opencontainers.image.version="0.1"
 
+# Add Brave Browser RPM repository before installing packages
+COPY system_files/etc/yum.repos.d/brave-browser.repo /etc/yum.repos.d/brave-browser.repo
+
 # Install core packages and fonts, then clean DNF caches in the same layer.
 # Keep services minimal to honor the 0 MB Idle rule (no extra resident daemons).
 RUN set -eux && \
@@ -33,6 +36,10 @@ RUN set -eux && \
         hyprland \
         gamescope \
         kitty \
+        foot \
+        swaybg \
+        wl-clipboard \
+        brave-browser \
         NetworkManager \
         pipewire \
         wireplumber \
@@ -40,11 +47,18 @@ RUN set -eux && \
         julietaula-montserrat-fonts \
         ibm-plex-sans-arabic-fonts && \
     dnf -y copr disable lionheartp/Hyprland && \
+    mkdir -p /usr/lib/opt && \
+    mv /var/opt/brave.com /usr/lib/opt/brave.com && \
     dnf clean all && \
     rm -rf /var/cache/dnf /var/cache/libdnf5
 
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
+COPY system_files/usr/lib/tmpfiles.d/gulf-brave.conf /usr/lib/tmpfiles.d/gulf-brave.conf
+COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
+COPY system_files/usr/share/gulf-os/hypr/hyprland.conf /usr/share/gulf-os/hypr/hyprland.conf
+COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
+RUN chmod 0755 /usr/bin/gulf-session
 
 # Apply OS branding cleanly in /usr/lib/os-release (preserving Fedora ID/VERSION_ID),
 # ensure only core networking is enabled, and lint the bootc container layout.
