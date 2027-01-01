@@ -11,12 +11,11 @@ RUN CARGO_HOME=/tmp/cargo cargo build --release && \
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
-# - Core desktop, gaming & system: gamescope, kitty, NetworkManager, pipewire,
-#   wireplumber, zram-generator (official Fedora repos)
+# - Core desktop, gaming & system: niri, xwayland-satellite, foot, swaybg,
+#   wl-clipboard, gamescope, NetworkManager, pipewire, wireplumber,
+#   zram-generator (official Fedora repos)
 # - Typography (AGENTS.md): julietaula-montserrat-fonts (Montserrat, OFL-1.1),
 #   ibm-plex-sans-arabic-fonts (IBM Plex Sans Arabic, OFL-1.1)
-# - Hyprland: Retired from official Fedora repos after F43; sourced from the
-#   maintained `lionheartp/Hyprland` Fedora COPR (disabled after install).
 
 FROM quay.io/fedora/fedora-bootc:latest
 
@@ -30,12 +29,10 @@ COPY system_files/etc/yum.repos.d/brave-browser.repo /etc/yum.repos.d/brave-brow
 # Install core packages and fonts, then clean DNF caches in the same layer.
 # Keep services minimal to honor the 0 MB Idle rule (no extra resident daemons).
 RUN set -eux && \
-    dnf -y install dnf5-plugins && \
-    dnf -y copr enable lionheartp/Hyprland && \
     dnf -y install \
-        hyprland \
+        niri \
+        xwayland-satellite \
         gamescope \
-        kitty \
         foot \
         swaybg \
         wl-clipboard \
@@ -46,7 +43,6 @@ RUN set -eux && \
         zram-generator \
         julietaula-montserrat-fonts \
         ibm-plex-sans-arabic-fonts && \
-    dnf -y copr disable lionheartp/Hyprland && \
     command -v brave-browser && \
     readlink -f /usr/bin/brave-browser && \
     if [ -e /var/opt/brave.com ] && [ ! -L /var/opt/brave.com ] && [ ! /var/opt/brave.com -ef /usr/lib/opt/brave.com ]; then \
@@ -63,9 +59,10 @@ RUN set -eux && \
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
 COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
-COPY system_files/usr/share/gulf-os/hypr/hyprland.conf /usr/share/gulf-os/hypr/hyprland.conf
+COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
 RUN chmod 0755 /usr/bin/gulf-session && \
+    niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 
 # Apply OS branding cleanly in /usr/lib/os-release (preserving Fedora ID/VERSION_ID),
