@@ -7,7 +7,7 @@ DEFAULT_CONF="/usr/share/gulf-os/niri/config.kdl"
 
 mkdir -p "${NIRI_DIR}"
 
-if [[ ! -f "${USER_CONF}" ]] || ! grep -q "gulf-os-managed" "${USER_CONF}"; then
+if [[ ! -f "${USER_CONF}" ]] || grep -q "gulf-os-managed" "${USER_CONF}"; then
     cp -f "${DEFAULT_CONF}" "${USER_CONF}"
 fi
 

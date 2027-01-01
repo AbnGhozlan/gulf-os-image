@@ -41,8 +41,10 @@ RUN set -eux && \
         pipewire \
         wireplumber \
         zram-generator \
+        fontconfig \
         julietaula-montserrat-fonts \
         ibm-plex-sans-arabic-fonts && \
+    fc-cache -f && \
     command -v brave-browser && \
     readlink -f /usr/bin/brave-browser && \
     if [ -e /var/opt/brave.com ] && [ ! -L /var/opt/brave.com ] && [ ! /var/opt/brave.com -ef /usr/lib/opt/brave.com ]; then \

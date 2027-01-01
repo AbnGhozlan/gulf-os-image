@@ -10,6 +10,9 @@ account    include      system-auth
 
 password   include      system-auth
 
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session    required     pam_loginuid.so
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
 session    optional     pam_keyinit.so force revoke
 session    include      system-auth
 session    include      postlogin

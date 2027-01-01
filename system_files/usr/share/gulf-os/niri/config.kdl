@@ -4,6 +4,16 @@
 // Prefer server-side / clean frameless look without client titlebars
 prefer-no-csd
 
+// Prevent hotkey cheat sheet from covering the desktop at login
+hotkey-overlay {
+    skip-at-startup
+}
+
+// Fix upside-down cursor in GNOME Boxes (virtio-gpu/virgl)
+debug {
+    disable-cursor-plane
+}
+
 // Startup wallpaper
 spawn-at-startup "swaybg" "-i" "/usr/share/backgrounds/gulf-os/wallpaper.png" "-m" "fill"
 
@@ -76,6 +86,7 @@ binds {
     Alt+B { spawn "brave-browser" "--ozone-platform=wayland"; }
 
     // Window & session controls
+    Mod+Shift+Slash { show-hotkey-overlay; }
     Mod+C { close-window; }
     Mod+M { quit; }
     Mod+V { toggle-window-floating; }
