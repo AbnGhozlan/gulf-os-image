@@ -1,52 +1,18 @@
 #!/usr/bin/bash
-# Gulf OS — Ask Gulf AI lightweight stub (Batch 1 placeholder until native Rust app in Batch 5)
+# Gulf OS — Gulf AI on-demand overlay bar (Batch 1 stub until native Rust app in Batch 5)
 # Strictly on-demand — 0 MB idle when closed.
 set -euo pipefail
 
-PROMPT_THEME='
-window {
-    location: south;
-    anchor: south;
-    y-offset: -76px;
-    width: 560px;
-    border-radius: 22px;
-    padding: 18px;
-    border-color: rgba(16, 185, 129, 0.65);
-}
-mainbox {
-    children: [ inputbar, message ];
-    spacing: 12px;
-}
-listview {
-    enabled: false;
-}
-entry {
-    placeholder: "Ask Gulf AI anything...";
-}
-message {
-    background-color: transparent;
-    padding: 4px 12px;
-}
-textbox {
-    text-color: #5b6f7c;
-    background-color: transparent;
-    font: "Montserrat 10";
-}
-'
-
 QUERY="$(
     rofi -dmenu \
-        -p "✦ Ask Gulf AI" \
-        -mesg "Gulf AI Preview — Native Rust Gulf AI bar launches in Phase 2 Batch 5." \
-        -theme-str "${PROMPT_THEME}" \
+        -p "✦" \
+        -theme /etc/xdg/rofi/gulf-ai.rasi \
         < /dev/null || true
 )"
 
 if [[ -n "${QUERY}" ]]; then
-    rofi -e "✦ Ask Gulf AI (Preview)
-
-Received prompt: ${QUERY}
-
-The native Rust Gulf AI assistant with < 8 GB RAM memory-gate awareness will be installed in Phase 2 Batch 5." \
-        -theme-str 'window { location: south; anchor: south; y-offset: -76px; width: 520px; border-radius: 22px; padding: 20px; border-color: rgba(212, 175, 55, 0.72); } textbox { text-color: #1a2730; }'
+    rofi -e "✦  Gulf AI Preview — Native Rust assistant launches in Batch 5.
+Prompt received: ${QUERY}" \
+        -theme /etc/xdg/rofi/gulf-ai.rasi \
+        -theme-str 'window { border-radius: 22px; padding: 16px 22px; } mainbox { children: [ message ]; } message { background-color: transparent; border: 0px; } textbox { text-color: #18262f; background-color: transparent; }'
 fi

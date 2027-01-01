@@ -1,0 +1,148 @@
+/* Gulf OS Light Frosted-Glass App Launcher Theme (Deepin / ChromeOS Grid)
+ * Loaded explicitly via: rofi -show drun -theme /etc/xdg/rofi/gulf-launcher.rasi
+ * Strictly on-demand — 0 MB idle when closed.
+ */
+
+* {
+    bg-glass:                     rgba(245, 250, 252, 0.88);
+    bg-input:                     rgba(255, 255, 255, 0.86);
+    bg-selected:                  rgba(16, 185, 129, 0.16);
+    bg-hover:                     rgba(255, 255, 255, 0.56);
+    border-glass:                 rgba(255, 255, 255, 0.92);
+    border-input:                 rgba(16, 185, 129, 0.34);
+    border-selected:              rgba(212, 175, 55, 0.72);
+    fg-primary:                   #18262f;
+    fg-muted:                     #5b6f7c;
+    fg-accent:                    #0f766e;
+
+    alternate-normal-background:  transparent;
+    alternate-active-background:  transparent;
+    alternate-urgent-background:  transparent;
+
+    background-color:             transparent;
+    text-color:                   @fg-primary;
+    font:                         "Montserrat 11";
+    margin:                       0px;
+    padding:                      0px;
+    spacing:                      0px;
+}
+
+window {
+    location:                     south;
+    anchor:                       south;
+    y-offset:                     -76px;
+    width:                        720px;
+    background-color:             @bg-glass;
+    border:                       1px;
+    border-color:                 @border-glass;
+    border-radius:                24px;
+    padding:                      22px;
+}
+
+mainbox {
+    orientation:                  vertical;
+    children:                     [ inputbar, listview ];
+    spacing:                      18px;
+    background-color:             transparent;
+    border:                       0px;
+}
+
+inputbar {
+    orientation:                  horizontal;
+    children:                     [ prompt, entry ];
+    background-color:             @bg-input;
+    border:                       1px;
+    border-color:                 @border-input;
+    border-radius:                999px;
+    padding:                      11px 18px;
+    spacing:                      10px;
+}
+
+prompt {
+    text-color:                   @fg-accent;
+    background-color:             transparent;
+    vertical-align:               0.5;
+    font:                         "Montserrat 12";
+}
+
+entry {
+    placeholder:                  "Search apps...";
+    placeholder-color:            @fg-muted;
+    text-color:                   @fg-primary;
+    background-color:             transparent;
+    vertical-align:               0.5;
+    cursor:                       text;
+}
+
+num-filtered-rows,
+num-rows,
+textbox-num-sep,
+case-indicator {
+    enabled:                      false;
+}
+
+listview {
+    columns:                      5;
+    lines:                        3;
+    fixed-height:                 true;
+    fixed-columns:                true;
+    cycle:                        true;
+    dynamic:                      true;
+    layout:                       vertical;
+    flow:                         horizontal;
+    spacing:                      12px;
+    scrollbar:                    false;
+    border:                       0px;
+    background-color:             transparent;
+}
+
+element {
+    orientation:                  vertical;
+    padding:                      14px;
+    spacing:                      8px;
+    border:                       1px;
+    border-color:                 transparent;
+    border-radius:                16px;
+    background-color:             transparent;
+    text-color:                   @fg-primary;
+    cursor:                       pointer;
+}
+
+element normal.normal,
+element alternate.normal {
+    background-color:             transparent;
+    border-color:                 transparent;
+    text-color:                   @fg-primary;
+}
+
+element normal.active,
+element alternate.active {
+    background-color:             @bg-hover;
+    border-color:                 @border-glass;
+    text-color:                   @fg-primary;
+}
+
+element selected.normal,
+element selected.active {
+    background-color:             @bg-selected;
+    border:                       1px;
+    border-color:                 @border-selected;
+    text-color:                   #0b1930;
+}
+
+element-icon {
+    size:                         52px;
+    horizontal-align:             0.5;
+    vertical-align:               0.5;
+    background-color:             transparent;
+    cursor:                       inherit;
+}
+
+element-text {
+    horizontal-align:             0.5;
+    vertical-align:               0.5;
+    background-color:             transparent;
+    text-color:                   inherit;
+    cursor:                       inherit;
+    font:                         "Montserrat Medium 10";
+}

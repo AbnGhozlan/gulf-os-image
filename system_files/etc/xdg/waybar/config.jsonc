@@ -30,22 +30,22 @@
     "custom/shortcuts": {
         "format": "⌘  Shortcuts",
         "tooltip": true,
-        "tooltip-format": "Keyboard Shortcuts (Mod+Shift+?)",
-        "on-click": "niri msg action show-hotkey-overlay"
+        "tooltip-format": "Gulf Quick Actions",
+        "on-click": "/usr/bin/gulf-shortcuts"
     },
 
     "custom/gulf-ai": {
-        "format": "❖  Ask Gulf AI ✦",
+        "format": "✦  Gulf AI",
         "tooltip": true,
-        "tooltip-format": "Ask Gulf AI (Mod+Ctrl / Mod+Ctrl+Space)",
-        "on-click": "gulf-ai-bar"
+        "tooltip-format": "Gulf AI (Mod+Ctrl+Space)",
+        "on-click": "/usr/bin/gulf-ai-bar"
     },
 
     "custom/launcher": {
         "format": "✦",
         "tooltip": true,
         "tooltip-format": "Applications (Mod+Space)",
-        "on-click": "rofi -show drun"
+        "on-click": "rofi -show drun -theme /etc/xdg/rofi/gulf-launcher.rasi"
     },
 
     "custom/sep": {
@@ -79,11 +79,12 @@
     },
 
     "network": {
-        "format-wifi": "● {essid}",
-        "format-ethernet": "● ETH",
-        "format-linked": "○ {ifname}",
-        "format-disconnected": "✕ Offline",
+        "format-wifi": "📶",
+        "format-ethernet": "🌐",
+        "format-linked": "🌐",
+        "format-disconnected": "⊘",
         "tooltip-format": "{ifname}: {ipaddr}/{cidr}",
+        "tooltip-format-ethernet": "Ethernet ({ifname}): {ipaddr}/{cidr}",
         "tooltip-format-wifi": "{essid} ({signalStrength}%) — {ipaddr}",
         "tooltip-format-disconnected": "Disconnected"
     },
@@ -102,12 +103,13 @@
     },
 
     "niri/language": {
-        "format": "{shortDescription}",
+        "format": "{short}",
         "format-en": "EN",
         "format-ar": "AR",
         "format-us": "EN",
         "format-ara": "AR",
-        "tooltip-format": "{long}"
+        "on-click": "niri msg action switch-layout next",
+        "tooltip-format": "Keyboard: {long} (click or Alt+Shift to switch)"
     },
 
     "clock": {

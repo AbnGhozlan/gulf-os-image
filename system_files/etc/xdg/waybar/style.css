@@ -11,7 +11,7 @@
 * {
     border: none;
     border-radius: 0;
-    font-family: "Montserrat", "IBM Plex Sans Arabic", "Noto Sans", "Noto Sans Arabic", sans-serif;
+    font-family: "Montserrat", "IBM Plex Sans Arabic", "Noto Sans", "Noto Sans Arabic", "Noto Color Emoji", "Noto Sans Symbols 2", sans-serif;
     font-size: 13px;
     font-weight: 500;
     min-height: 0;
@@ -58,34 +58,20 @@ tooltip label {
     margin: 4px 0;
 }
 
-/* Pill 1: Shortcuts trigger */
-#custom-shortcuts {
+/* Pill 1 & Pill 2: Identical clean frosted-glass pill styling (no outer glow clipping) */
+#custom-shortcuts,
+#custom-gulf-ai {
     padding: 0 18px;
     font-weight: 600;
     color: #18262f;
     transition: all 160ms ease;
 }
 
-#custom-shortcuts:hover {
+#custom-shortcuts:hover,
+#custom-gulf-ai:hover {
     background: rgba(255, 255, 255, 0.88);
     border-color: rgba(16, 185, 129, 0.45);
     color: #0b1930;
-}
-
-/* Pill 2: Ask Gulf AI trigger (subtle teal/gold border glow) */
-#custom-gulf-ai {
-    padding: 0 18px;
-    font-weight: 600;
-    color: #0b1930;
-    border: 1px solid rgba(16, 185, 129, 0.58);
-    box-shadow: 0 4px 16px rgba(15, 35, 45, 0.14), 0 0 12px rgba(212, 175, 55, 0.28);
-    transition: all 160ms ease;
-}
-
-#custom-gulf-ai:hover {
-    background: rgba(255, 255, 255, 0.90);
-    border-color: rgba(212, 175, 55, 0.82);
-    box-shadow: 0 4px 18px rgba(16, 185, 129, 0.24), 0 0 14px rgba(212, 175, 55, 0.36);
 }
 
 /* Pill 3: Center Dock capsule */
@@ -182,7 +168,7 @@ tooltip label {
     padding-bottom: 5px;
 }
 
-/* Active app indicator dot/bar */
+/* Active app indicator bar */
 #taskbar button.active {
     background: rgba(16, 185, 129, 0.16);
     border-color: rgba(16, 185, 129, 0.36);
@@ -211,6 +197,12 @@ tooltip label {
 #language:hover,
 #clock:hover {
     background: rgba(255, 255, 255, 0.56);
+}
+
+/* Minimal network icon sizing */
+#network {
+    font-size: 14px;
+    padding: 0 7px;
 }
 
 /* Keyboard layout badge (EN / AR) */

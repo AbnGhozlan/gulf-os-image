@@ -78,10 +78,10 @@ window-rule {
     }
 }
 
-// Frosted Liquid Glass blur for Rofi on-demand app drawer (floating above bottom dock)
+// Frosted Liquid Glass blur for Rofi on-demand overlays (app drawer, quick menu, Gulf AI pill)
 layer-rule {
     match namespace="^rofi$"
-    geometry-corner-radius 22
+    geometry-corner-radius 24
     background-effect {
         blur true
     }
@@ -90,7 +90,7 @@ layer-rule {
 // Keybindings (Mod = Super, plus Alt shortcuts for GNOME Boxes reliability)
 binds {
     // Applications & Gulf AI
-    Mod+Space { spawn "rofi" "-show" "drun"; }
+    Mod+Space { spawn "rofi" "-show" "drun" "-theme" "/etc/xdg/rofi/gulf-launcher.rasi"; }
     Mod+Control_L { spawn "gulf-ai-bar"; }
     Mod+Ctrl+Space { spawn "gulf-ai-bar"; }
     Mod+Q { spawn "foot"; }
