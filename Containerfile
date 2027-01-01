@@ -47,18 +47,26 @@ RUN set -eux && \
         julietaula-montserrat-fonts \
         ibm-plex-sans-arabic-fonts && \
     dnf -y copr disable lionheartp/Hyprland && \
-    mkdir -p /usr/lib/opt && \
-    mv /var/opt/brave.com /usr/lib/opt/brave.com && \
+    command -v brave-browser && \
+    readlink -f /usr/bin/brave-browser && \
+    if [ -e /var/opt/brave.com ] && [ ! -L /var/opt/brave.com ] && [ ! /var/opt/brave.com -ef /usr/lib/opt/brave.com ]; then \
+        mkdir -p /usr/lib/opt && \
+        mv /var/opt/brave.com /usr/lib/opt/brave.com; \
+    elif [ -e /opt/brave.com ] && [ ! -L /opt/brave.com ] && [ ! /opt/brave.com -ef /usr/lib/opt/brave.com ]; then \
+        mkdir -p /usr/lib/opt && \
+        mv /opt/brave.com /usr/lib/opt/brave.com && \
+        ln -s /usr/lib/opt/brave.com /opt/brave.com; \
+    fi && \
     dnf clean all && \
     rm -rf /var/cache/dnf /var/cache/libdnf5
 
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
-COPY system_files/usr/lib/tmpfiles.d/gulf-brave.conf /usr/lib/tmpfiles.d/gulf-brave.conf
 COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
 COPY system_files/usr/share/gulf-os/hypr/hyprland.conf /usr/share/gulf-os/hypr/hyprland.conf
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
-RUN chmod 0755 /usr/bin/gulf-session
+RUN chmod 0755 /usr/bin/gulf-session && \
+    if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 
 # Apply OS branding cleanly in /usr/lib/os-release (preserving Fedora ID/VERSION_ID),
 # ensure only core networking is enabled, and lint the bootc container layout.
