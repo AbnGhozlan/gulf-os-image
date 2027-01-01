@@ -1,4 +1,7 @@
 mod ai_bar;
+mod ai_engine;
+mod companion;
+mod config;
 mod desktop_entries;
 mod ipc;
 mod launcher;
@@ -12,6 +15,7 @@ mod sysinfo;
 mod widgets;
 
 use ai_bar::AiBarOverlay;
+use companion::CompanionState;
 use desktop_entries::scan_desktop_entries;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, Application, CssProvider};
@@ -51,10 +55,21 @@ struct ShellController {
 impl ShellController {
     fn toggle_overlay(&self, kind: OverlayKind) {
         let current = *self.active_overlay.borrow();
-        if current == Some(kind) {
+        if current == Some(kind)
+            || (current == Some(OverlayKind::FollowAlong) && kind == OverlayKind::Ai)
+        {
             *self.active_overlay.borrow_mut() = None;
             self.shelf.set_active_overlay(None);
             self.close_overlay_animated(kind);
+            return;
+        }
+
+        // If AI bar is already open and FollowAlong is triggered, grab selection in place.
+        if current == Some(OverlayKind::Ai) && kind == OverlayKind::FollowAlong {
+            *self.active_overlay.borrow_mut() = Some(OverlayKind::FollowAlong);
+            self.shelf
+                .set_active_overlay(Some(OverlayKind::FollowAlong));
+            self.ai_bar.open_follow_along();
             return;
         }
 
@@ -71,12 +86,15 @@ impl ShellController {
             OverlayKind::QuickSettings => self.quicksettings.open(),
             OverlayKind::Shortcuts => self.shortcuts.open(),
             OverlayKind::Ai => self.ai_bar.open(),
+            OverlayKind::FollowAlong => self.ai_bar.open_follow_along(),
         }
     }
 
     fn clear_if_active(&self, kind: OverlayKind) {
         let mut active = self.active_overlay.borrow_mut();
-        if *active == Some(kind) {
+        let matches_kind = *active == Some(kind)
+            || (kind == OverlayKind::Ai && *active == Some(OverlayKind::FollowAlong));
+        if matches_kind {
             *active = None;
             self.shelf.set_active_overlay(None);
         }
@@ -87,7 +105,7 @@ impl ShellController {
             OverlayKind::Launcher => self.launcher.host.close(),
             OverlayKind::QuickSettings => self.quicksettings.host.close(),
             OverlayKind::Shortcuts => self.shortcuts.host.close(),
-            OverlayKind::Ai => self.ai_bar.host.close(),
+            OverlayKind::Ai | OverlayKind::FollowAlong => self.ai_bar.host.close(),
         }
     }
 
@@ -96,7 +114,7 @@ impl ShellController {
             OverlayKind::Launcher => self.launcher.host.close_immediate(),
             OverlayKind::QuickSettings => self.quicksettings.host.close_immediate(),
             OverlayKind::Shortcuts => self.shortcuts.host.close_immediate(),
-            OverlayKind::Ai => self.ai_bar.host.close_immediate(),
+            OverlayKind::Ai | OverlayKind::FollowAlong => self.ai_bar.host.close_immediate(),
         }
     }
 
@@ -125,7 +143,9 @@ fn handle_cli_args() -> Option<ExitCode> {
     match args[0].as_str() {
         "--toggle" => {
             let Some(target) = args.get(1).and_then(|s| ipc::parse_overlay(s)) else {
-                eprintln!("Usage: gulf-shell --toggle <launcher|shortcuts|ai|quicksettings>");
+                eprintln!(
+                    "Usage: gulf-shell --toggle <launcher|shortcuts|ai|followalong|quicksettings>"
+                );
                 return Some(ExitCode::FAILURE);
             };
             match ipc::send_command(ShellCommand::Toggle(target)) {
@@ -168,7 +188,7 @@ fn handle_cli_args() -> Option<ExitCode> {
         "--help" | "-h" => {
             println!("Gulf OS Desktop Shell (gulf-shell)");
             println!("  gulf-shell                                           Start desktop shell");
-            println!("  gulf-shell --toggle <launcher|shortcuts|ai|quicksettings>");
+            println!("  gulf-shell --toggle <launcher|shortcuts|ai|followalong|quicksettings>");
             println!("  gulf-shell --osd <volume|brightness>");
             println!(
                 "  gulf-shell --replace                                 Restart running shell"
@@ -196,19 +216,28 @@ fn load_css() {
 
 fn build_shell(app: &Application) {
     load_css();
+    config::ensure_default_configs();
 
+    let companion_state = CompanionState::new();
     let shared_entries = Rc::new(RefCell::new(scan_desktop_entries()));
     let controller_slot: Rc<RefCell<Option<Rc<ShellController>>>> = Rc::new(RefCell::new(None));
 
-    // Shelf
+    // Shelf (with perched interactive 2D RPG Companion on ✦ Gulf AI)
     let shelf = {
         let ctrl_slot = controller_slot.clone();
-        BottomShelf::new(app, shared_entries.clone(), move |kind| {
-            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
-                ctrl.toggle_overlay(kind);
-            }
-        })
+        BottomShelf::new(
+            app,
+            shared_entries.clone(),
+            companion_state.clone(),
+            move |kind| {
+                if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                    ctrl.toggle_overlay(kind);
+                }
+            },
+        )
     };
+
+    let osd = OsdPill::new(app);
 
     // Overlays
     let launcher = {
@@ -247,14 +276,25 @@ fn build_shell(app: &Application) {
 
     let ai_bar = {
         let ctrl_slot = controller_slot.clone();
-        AiBarOverlay::new(app, move || {
-            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
-                ctrl.clear_if_active(OverlayKind::Ai);
-            }
-        })
+        let osd_c = osd.clone();
+        let shelf_for_lang = shelf.clone();
+        AiBarOverlay::new(
+            app,
+            companion_state,
+            move |kind| {
+                osd_c.show(kind);
+            },
+            move || {
+                shelf_for_lang.refresh_language_now();
+            },
+            move || {
+                if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                    ctrl.clear_if_active(OverlayKind::Ai);
+                }
+            },
+        )
     };
 
-    let osd = OsdPill::new(app);
     widgets::build_desktop_widgets(app);
 
     let controller = Rc::new(ShellController {

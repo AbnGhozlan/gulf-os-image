@@ -85,6 +85,22 @@ tooltip label {
     color: #0b1930;
 }
 
+.companion-perch-btn {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+    min-width: 42px;
+    min-height: 46px;
+    transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.companion-perch-btn:hover {
+    background: transparent;
+    transform: translateY(-2px);
+}
+
 /* ============================================================================
  * Bottom Shelf — Center Floating Dock Pill (sleek compact ChromeOS/Deepin)
  * ============================================================================ */
@@ -500,17 +516,31 @@ tooltip label {
 }
 
 /* ============================================================================
- * Overlay 4: Gulf AI Bar
+ * Overlay 4: Gulf AI Bar, Hybrid Providers, FollowAlong & Companion Studio
  * ============================================================================ */
 
 .ai-pill-card {
-    border-radius: 999px;
-    padding: 8px 12px 8px 18px;
+    border-radius: 22px;
+    padding: 10px 14px;
 }
 
 .ai-pill-card.ai-expanded {
     border-radius: 24px;
-    padding: 12px 16px;
+    padding: 14px 16px;
+}
+
+.ai-input-row {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(15, 35, 45, 0.10);
+    border-radius: 999px;
+    padding: 4px 6px 4px 14px;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-input-row:focus-within {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-color: rgba(16, 185, 129, 0.68);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
 }
 
 .ai-sparkle {
@@ -525,9 +555,9 @@ tooltip label {
     box-shadow: none;
     outline: none;
     color: #0b1930;
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 500;
-    min-height: 34px;
+    min-height: 32px;
 }
 
 .ai-send-btn {
@@ -535,8 +565,8 @@ tooltip label {
     color: #ffffff;
     border: none;
     border-radius: 999px;
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 32px;
+    min-height: 32px;
     padding: 0;
     box-shadow: none;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -547,10 +577,259 @@ tooltip label {
     transform: translateY(-1px);
 }
 
-.ai-status-label {
-    color: rgba(24, 38, 47, 0.78);
+.ai-send-btn:disabled {
+    opacity: 0.55;
+}
+
+.ai-provider-pill {
+    border-radius: 999px;
+    padding: 3px 10px;
+    min-height: 26px;
+    font-size: 11.5px;
+    font-weight: 700;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-provider-pill.provider-gemini {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    color: #0f766e;
+}
+
+.ai-provider-pill.provider-groq {
+    background-color: rgba(212, 175, 55, 0.20);
+    border: 1px solid rgba(212, 175, 55, 0.52);
+    color: #926300;
+}
+
+.ai-provider-pill.provider-ollama {
+    background-color: rgba(11, 25, 48, 0.12);
+    border: 1px solid rgba(11, 25, 48, 0.30);
+    color: #0b1930;
+}
+
+.ai-provider-pill:hover {
+    transform: translateY(-1px);
+    background-color: rgba(255, 255, 255, 0.90);
+}
+
+.ai-follow-chip {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(15, 35, 45, 0.10);
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 25px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-follow-chip:hover {
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #0b1930;
+    transform: translateY(-1px);
+}
+
+.ai-customize-btn {
+    background-color: rgba(255, 255, 255, 0.62);
+    border: 1px solid rgba(212, 175, 55, 0.36);
+    border-radius: 999px;
+    padding: 3px 10px;
+    min-height: 26px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #0b1930;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-customize-btn:hover,
+.ai-customize-btn.active {
+    background-color: rgba(212, 175, 55, 0.22);
+    border-color: rgba(212, 175, 55, 0.68);
+    color: #0b1930;
+}
+
+.ai-toast-banner {
+    background-color: rgba(212, 175, 55, 0.16);
+    border: 1px solid rgba(212, 175, 55, 0.46);
+    border-radius: 12px;
+    padding: 6px 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #7c5200;
+}
+
+.ai-selection-chip {
+    background-color: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.34);
+    border-radius: 12px;
+    padding: 4px 8px 4px 10px;
+}
+
+.ai-selection-text {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0f766e;
+}
+
+.ai-selection-clear {
+    background: transparent;
+    border: none;
+    border-radius: 999px;
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 4px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f766e;
+    box-shadow: none;
+}
+
+.ai-selection-clear:hover {
+    background-color: rgba(15, 118, 110, 0.18);
+}
+
+.ai-response-card {
+    background-color: rgba(255, 255, 255, 0.64);
+    border: 1px solid rgba(255, 255, 255, 0.90);
+    border-radius: 16px;
+    padding: 10px 12px;
+}
+
+.ai-response-header {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #0f766e;
+}
+
+.ai-mini-btn {
+    background-color: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(15, 35, 45, 0.12);
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-mini-btn:hover {
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.48);
+    color: #0b1930;
+}
+
+.ai-response-scroll {
+    background: transparent;
+}
+
+.ai-response-text {
+    color: #0b1930;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 4px 2px;
+}
+
+.ai-response-text.ai-response-error {
+    color: #991b1b;
+}
+
+/* Companion Studio Panel */
+
+.studio-card {
+    background-color: rgba(255, 255, 255, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 18px;
+    padding: 12px 14px;
+}
+
+.studio-preview-col {
+    background: linear-gradient(160deg, rgba(16, 185, 129, 0.12), rgba(212, 175, 55, 0.12));
+    border: 1px solid rgba(255, 255, 255, 0.86);
+    border-radius: 14px;
+    padding: 10px 12px;
+    min-width: 116px;
+}
+
+.studio-preview-name {
     font-size: 12px;
-    padding: 8px 4px 2px 4px;
+    font-weight: 700;
+    color: #0b1930;
+}
+
+.studio-visible-check {
+    font-size: 11px;
+    font-weight: 600;
+    color: #18262f;
+}
+
+.studio-row-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(11, 25, 48, 0.72);
+}
+
+.studio-name-entry {
+    background-color: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(15, 35, 45, 0.14);
+    border-radius: 10px;
+    padding: 3px 10px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #0b1930;
+    box-shadow: none;
+}
+
+.studio-name-entry:focus {
+    border-color: rgba(16, 185, 129, 0.72);
+}
+
+.studio-opt-btn {
+    background-color: rgba(255, 255, 255, 0.64);
+    border: 1px solid rgba(15, 35, 45, 0.10);
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 24px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.studio-opt-btn:hover {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+.studio-opt-btn.selected {
+    background-color: rgba(16, 185, 129, 0.22);
+    border-color: #10b981;
+    color: #0b1930;
+    font-weight: 700;
+}
+
+.studio-swatch-btn {
+    background-color: rgba(255, 255, 255, 0.78);
+    border: 1.5px solid rgba(15, 35, 45, 0.16);
+    border-radius: 999px;
+    padding: 3px;
+    min-width: 22px;
+    min-height: 22px;
+    box-shadow: none;
+}
+
+.studio-swatch-btn.selected {
+    border-color: #10b981;
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
 }
 
 /* ============================================================================

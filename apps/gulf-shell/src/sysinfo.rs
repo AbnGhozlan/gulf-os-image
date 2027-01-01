@@ -233,6 +233,25 @@ pub fn set_volume(percent: f64) {
     }
 }
 
+pub fn set_volume_sync(percent: f64) {
+    let clamped = percent.clamp(0.0, 100.0);
+    let scalar = format!("{:.2}", clamped / 100.0);
+    let _ = Command::new("wpctl")
+        .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &scalar])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if clamped > 0.0 {
+        let _ = Command::new("wpctl")
+            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 pub fn toggle_mute() {
     let _ = Command::new("wpctl")
         .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
@@ -297,6 +316,16 @@ pub fn set_brightness(percent: f64) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+pub fn set_brightness_sync(percent: f64) {
+    let pct = format!("{}%", percent.round().clamp(10.0, 100.0) as u32);
+    let _ = Command::new("brightnessctl")
+        .args(["set", &pct])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 pub fn lock_session() {
@@ -412,12 +441,32 @@ pub fn cpu_usage_percent(prev: CpuSample, cur: CpuSample) -> f64 {
     ((busy as f64 / delta_total as f64) * 100.0).clamp(0.0, 100.0)
 }
 
-pub fn read_storage_free_gb() -> f64 {
-    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
-    let root = c"/";
-    let rc = unsafe { libc::statvfs(root.as_ptr(), &mut vfs) };
-    if rc != 0 {
+/// Returns total physical RAM in GiB from `/proc/meminfo` (`MemTotal`).
+pub fn total_ram_gb() -> f64 {
+    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
         return 0.0;
+    };
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("MemTotal:") {
+            if let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                return val as f64 / (1024.0 * 1024.0);
+            }
+        }
+    }
+    0.0
+}
+
+/// Local Ollama requires ≥ 8 GB physical RAM (≥ 7.5 GiB reported in `MemTotal`).
+pub fn can_run_local_ollama() -> bool {
+    total_ram_gb() >= 7.5
+}
+
+fn statvfs_avail_gb(path: &std::ffi::CStr) -> Option<f64> {
+    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(path.as_ptr(), &mut vfs) };
+    if rc != 0 {
+        return None;
     }
     let block_size = if vfs.f_frsize > 0 {
         vfs.f_frsize as u128
@@ -425,7 +474,63 @@ pub fn read_storage_free_gb() -> f64 {
         vfs.f_bsize as u128
     };
     let avail_bytes = (vfs.f_bavail as u128).saturating_mul(block_size);
-    avail_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+    Some(avail_bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+/// Queries `/var` first (since Fedora Atomic / bootc mounts `/` as read-only composefs
+/// reporting 0.0 GB free), falling back to `/var/home` and then `/`.
+pub fn read_storage_free_gb() -> f64 {
+    let candidates = [c"/var", c"/var/home", c"/"];
+    let mut fallback: Option<f64> = None;
+    for path in candidates {
+        if let Some(gb) = statvfs_avail_gb(path) {
+            if gb > 0.0 {
+                return gb;
+            }
+            if fallback.is_none() {
+                fallback = Some(gb);
+            }
+        }
+    }
+    fallback.unwrap_or(0.0)
+}
+
+/// Grabs the current Wayland primary selection (`wl-paste -p --no-newline`),
+/// falling back to the regular clipboard (`wl-paste --no-newline`).
+pub fn grab_selected_text() -> Option<String> {
+    let attempts: &[&[&str]] = &[&["-p", "--no-newline"], &["--no-newline"]];
+    for args in attempts {
+        if let Ok(out) = Command::new("wl-paste")
+            .args(*args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !text.is_empty() {
+                    let clamped: String = text.chars().take(8000).collect();
+                    return Some(clamped);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Copies UTF-8 text to the Wayland clipboard via `wl-copy`.
+pub fn copy_to_clipboard(text: &str) {
+    if let Ok(mut child) = Command::new("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    }
 }
 
 pub fn systemctl_action(arg: &str) {

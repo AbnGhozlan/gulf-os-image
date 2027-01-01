@@ -11,6 +11,7 @@ pub enum OverlayKind {
     Launcher,
     Shortcuts,
     Ai,
+    FollowAlong,
     QuickSettings,
 }
 
@@ -37,6 +38,7 @@ pub fn parse_overlay(name: &str) -> Option<OverlayKind> {
         "launcher" | "apps" | "drawer" => Some(OverlayKind::Launcher),
         "shortcuts" | "actions" => Some(OverlayKind::Shortcuts),
         "ai" | "gulf-ai" => Some(OverlayKind::Ai),
+        "followalong" | "follow-along" => Some(OverlayKind::FollowAlong),
         "quicksettings" | "quick-settings" | "settings" => Some(OverlayKind::QuickSettings),
         _ => None,
     }
@@ -55,6 +57,7 @@ pub fn format_command(cmd: ShellCommand) -> &'static str {
         ShellCommand::Toggle(OverlayKind::Launcher) => "toggle launcher\n",
         ShellCommand::Toggle(OverlayKind::Shortcuts) => "toggle shortcuts\n",
         ShellCommand::Toggle(OverlayKind::Ai) => "toggle ai\n",
+        ShellCommand::Toggle(OverlayKind::FollowAlong) => "toggle followalong\n",
         ShellCommand::Toggle(OverlayKind::QuickSettings) => "toggle quicksettings\n",
         ShellCommand::Osd(OsdKind::Volume) => "osd volume\n",
         ShellCommand::Osd(OsdKind::Brightness) => "osd brightness\n",

@@ -106,6 +106,7 @@ binds {
     // Applications & Gulf AI (native gulf-shell overlays)
     Mod+Space { spawn "gulf-shell" "--toggle" "launcher"; }
     Mod+Ctrl+Space { spawn "gulf-shell" "--toggle" "ai"; }
+    Mod+Shift+A { spawn "gulf-shell" "--toggle" "followalong"; }
     Mod+Q { spawn "foot"; }
     Alt+Return { spawn "foot"; }
     Mod+B { spawn "brave-browser" "--ozone-platform=wayland"; }

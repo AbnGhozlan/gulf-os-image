@@ -1,3 +1,4 @@
+use crate::companion::{self, CompanionState};
 use crate::desktop_entries::{build_icon_image, find_entry_for_app_id, DesktopEntry};
 use crate::ipc::OverlayKind;
 use crate::niri::{self, KeyboardLayouts, NiriSnapshot, NiriWindow};
@@ -5,13 +6,14 @@ use crate::sysinfo::{self, NetKind};
 use gtk::prelude::*;
 use gtk::{
     gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox,
-    GestureClick, IconTheme, Image, Label, Orientation, Separator,
+    DrawingArea, GestureClick, IconTheme, Image, Label, Orientation, Overlay, Separator,
 };
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::Duration;
 
 struct PinnedApp {
     name: &'static str,
@@ -57,6 +59,7 @@ impl BottomShelf {
     pub fn new<F>(
         app: &Application,
         desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
+        companion_state: CompanionState,
         on_toggle: F,
     ) -> Self
     where
@@ -87,14 +90,14 @@ impl BottomShelf {
         root.set_hexpand(true);
 
         // ====================================================================
-        // Left: 2 separate pills (⌘ Shortcuts + ✦ Gulf AI)
+        // Left: 2 separate pills (⌘ Shortcuts + ✦ Gulf AI with perched Companion)
         // ====================================================================
         let left_box = GtkBox::new(Orientation::Horizontal, 8);
-        left_box.set_valign(Align::Center);
+        left_box.set_valign(Align::End);
 
         let shortcuts_btn = Button::with_label("⌘ Shortcuts");
         shortcuts_btn.set_widget_name("shortcuts-pill");
-        shortcuts_btn.set_valign(Align::Center);
+        shortcuts_btn.set_valign(Align::End);
         shortcuts_btn.set_tooltip_text(Some("Quick Shortcuts & Actions"));
         {
             let toggle = on_toggle.clone();
@@ -103,22 +106,70 @@ impl BottomShelf {
 
         let ai_btn = Button::with_label("✦ Gulf AI");
         ai_btn.set_widget_name("gulf-ai-pill");
-        ai_btn.set_valign(Align::Center);
-        ai_btn.set_tooltip_text(Some("Gulf AI (Mod+Ctrl+Space)"));
+        ai_btn.set_valign(Align::End);
+        ai_btn.set_tooltip_text(Some("Gulf AI (Mod+Ctrl+Space) • FollowAlong (Mod+Shift+A)"));
         {
             let toggle = on_toggle.clone();
             ai_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
         }
 
+        // Perched 2D RPG Companion sitting directly above/on the left edge of ✦ Gulf AI
+        let ai_overlay = Overlay::new();
+        ai_overlay.set_valign(Align::End);
+
+        let ai_base_col = GtkBox::new(Orientation::Vertical, 0);
+        ai_base_col.set_valign(Align::End);
+
+        let companion_headroom = GtkBox::new(Orientation::Vertical, 0);
+        companion_headroom.set_size_request(1, 36);
+        companion_headroom.set_visible(companion_state.is_visible());
+
+        ai_base_col.append(&companion_headroom);
+        ai_base_col.append(&ai_btn);
+
+        let companion_area = DrawingArea::new();
+        companion_area.set_content_width(42);
+        companion_area.set_content_height(46);
+        {
+            let comp_c = companion_state.clone();
+            companion_area.set_draw_func(move |_, cr, w, h| {
+                let cfg = comp_c.config();
+                let frame = comp_c.anim_frame();
+                companion::draw_companion(cr, w as f64, h as f64, &cfg, frame);
+            });
+        }
+
+        let companion_btn = Button::new();
+        companion_btn.add_css_class("companion-perch-btn");
+        companion_btn.set_child(Some(&companion_area));
+        companion_btn.set_halign(Align::Start);
+        companion_btn.set_valign(Align::Start);
+        companion_btn.set_margin_start(6);
+        companion_btn.set_visible(companion_state.is_visible());
+        {
+            let cfg = companion_state.config();
+            companion_btn.set_tooltip_text(Some(&format!(
+                "{} — Gulf AI Companion (click to chat)",
+                cfg.display_name()
+            )));
+        }
+        {
+            let toggle = on_toggle.clone();
+            companion_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
+        }
+
+        ai_overlay.set_child(Some(&ai_base_col));
+        ai_overlay.add_overlay(&companion_btn);
+
         left_box.append(&shortcuts_btn);
-        left_box.append(&ai_btn);
+        left_box.append(&ai_overlay);
 
         // ====================================================================
         // Center: 1 floating Dock pill (Launcher | Pinned Apps + Running Apps)
         // ====================================================================
         let dock_pill = GtkBox::new(Orientation::Horizontal, 6);
         dock_pill.set_widget_name("dock-pill");
-        dock_pill.set_valign(Align::Center);
+        dock_pill.set_valign(Align::End);
 
         let launcher_btn = Button::with_label("✦");
         launcher_btn.add_css_class("dock-launcher-btn");
@@ -146,7 +197,7 @@ impl BottomShelf {
         // ====================================================================
         let status_pill = GtkBox::new(Orientation::Horizontal, 4);
         status_pill.set_widget_name("status-pill");
-        status_pill.set_valign(Align::Center);
+        status_pill.set_valign(Align::End);
 
         // Network icon (NO "ETH" text; IP/interface shown in tooltip)
         let net_icon = Image::from_icon_name("network-offline-symbolic");
@@ -255,6 +306,42 @@ impl BottomShelf {
             });
         }
 
+        // Sync perched companion visibility, tooltip, and redraw on state changes
+        {
+            let comp_c = companion_state.clone();
+            let area_c = companion_area.clone();
+            let btn_c = companion_btn.clone();
+            let head_c = companion_headroom.clone();
+            companion_state.subscribe(move || {
+                let cfg = comp_c.config();
+                head_c.set_visible(cfg.visible);
+                btn_c.set_visible(cfg.visible);
+                btn_c.set_tooltip_text(Some(&format!(
+                    "{} — Gulf AI Companion (click to chat)",
+                    cfg.display_name()
+                )));
+                if cfg.visible {
+                    area_c.queue_draw();
+                }
+            });
+        }
+
+        // Lightweight idle breathing bob, ~4s blink, thinking/happy FX, and config file hot-reload
+        {
+            let comp_c = companion_state.clone();
+            let area_c = companion_area.clone();
+            glib::timeout_add_local(Duration::from_millis(80), move || {
+                comp_c.advance_tick();
+                if comp_c.tick_count() % 30 == 0 {
+                    comp_c.reload_if_changed();
+                }
+                if comp_c.is_visible() {
+                    area_c.queue_draw();
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
         shelf
     }
 
@@ -264,7 +351,11 @@ impl BottomShelf {
             "pill-active",
             active == Some(OverlayKind::Shortcuts),
         );
-        set_css_flag(&self.ai_btn, "pill-active", active == Some(OverlayKind::Ai));
+        set_css_flag(
+            &self.ai_btn,
+            "pill-active",
+            matches!(active, Some(OverlayKind::Ai | OverlayKind::FollowAlong)),
+        );
         set_css_flag(
             &self.launcher_btn,
             "pill-active",
