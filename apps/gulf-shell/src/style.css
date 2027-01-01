@@ -1,0 +1,582 @@
+/* Gulf OS Native Desktop Shell (gulf-shell) — GTK4 CSS
+ * Light Frosted-Glass aesthetic (ChromeOS / Deepin inspired) with Gulf OS palette:
+ * - Frosted surface: rgba(245, 250, 252, 0.80)
+ * - Surface border:  rgba(255, 255, 255, 0.88)
+ * - Primary text:    #18262f / #0b1930
+ * - Emerald accent:  #10b981 / #0f766e
+ * - Gold accent:     #d4af37
+ * - Alert red:       #dc2626
+ */
+
+* {
+    font-family: "Montserrat", "IBM Plex Sans Arabic", "Noto Sans", "Noto Sans Arabic", "Noto Color Emoji", "Noto Sans Symbols 2", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+window,
+window.background,
+.transparent-window,
+.overlay-backdrop {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: #18262f;
+}
+
+tooltip {
+    background-color: rgba(245, 250, 252, 0.94);
+    color: #18262f;
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(15, 35, 45, 0.16);
+}
+
+tooltip label {
+    color: #18262f;
+    padding: 4px 10px;
+}
+
+/* ============================================================================
+ * Shared Light Frosted-Glass Pills & Overlay Cards
+ * ============================================================================ */
+
+#shortcuts-pill,
+#gulf-ai-pill,
+#dock-pill,
+#status-pill,
+.glass-card,
+.glass-pill-card {
+    background-color: rgba(245, 250, 252, 0.80);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    color: #18262f;
+    box-shadow: 0 6px 20px rgba(15, 35, 45, 0.14);
+}
+
+/* ============================================================================
+ * Bottom Shelf — Left Pills (exact matching border-radius & border, no glow clip)
+ * ============================================================================ */
+
+#shortcuts-pill,
+#gulf-ai-pill {
+    border-radius: 999px;
+    padding: 8px 18px;
+    min-height: 44px;
+    font-weight: 600;
+    color: #18262f;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+#shortcuts-pill:hover,
+#gulf-ai-pill:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+    border-color: rgba(16, 185, 129, 0.50);
+    color: #0b1930;
+    transform: translateY(-1px);
+}
+
+#shortcuts-pill.pill-active,
+#gulf-ai-pill.pill-active,
+#status-pill.pill-active {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-color: rgba(16, 185, 129, 0.70);
+    color: #0b1930;
+}
+
+/* ============================================================================
+ * Bottom Shelf — Center Floating Dock Pill
+ * ============================================================================ */
+
+#dock-pill {
+    border-radius: 22px;
+    padding: 4px 10px;
+    min-height: 48px;
+}
+
+.dock-launcher-btn {
+    border-radius: 14px;
+    padding: 4px 12px;
+    min-width: 38px;
+    min-height: 36px;
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f766e;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(212, 175, 55, 0.20));
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dock-launcher-btn:hover,
+.dock-launcher-btn.pill-active {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(212, 175, 55, 0.32));
+    border-color: rgba(212, 175, 55, 0.75);
+    color: #0b1930;
+    transform: translateY(-2px);
+}
+
+.dock-separator {
+    background-color: rgba(24, 38, 47, 0.18);
+    min-width: 1px;
+    margin: 8px 4px;
+}
+
+.dock-item-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 4px 8px 2px 8px;
+    min-width: 40px;
+    min-height: 40px;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dock-item-btn:hover {
+    background-color: rgba(255, 255, 255, 0.74);
+    border-color: rgba(255, 255, 255, 0.92);
+    transform: translateY(-3px);
+}
+
+.dock-item-btn.dock-running {
+    background-color: rgba(16, 185, 129, 0.08);
+}
+
+.dock-item-btn.dock-focused {
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.38);
+}
+
+.dock-dot {
+    min-width: 5px;
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: transparent;
+    margin-top: 2px;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dock-dot-running {
+    min-width: 6px;
+    min-height: 4px;
+    background-color: #10b981;
+}
+
+.dock-dot-focused {
+    min-width: 16px;
+    min-height: 4px;
+    background-color: #0f766e;
+}
+
+/* ============================================================================
+ * Bottom Shelf — Right Floating Status Pill
+ * ============================================================================ */
+
+#status-pill {
+    border-radius: 999px;
+    padding: 4px 10px;
+    min-height: 44px;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+#status-pill:hover {
+    background-color: rgba(255, 255, 255, 0.90);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+.status-segment-btn {
+    background: transparent;
+    border: none;
+    border-radius: 999px;
+    padding: 4px 8px;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.status-segment-btn:hover {
+    background-color: rgba(11, 25, 48, 0.07);
+}
+
+.status-net-offline {
+    color: #dc2626;
+}
+
+.status-bat-charging {
+    color: #0f766e;
+}
+
+.status-bat-low {
+    color: #dc2626;
+    font-weight: 700;
+}
+
+.status-lang-btn {
+    background-color: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.30);
+    border-radius: 999px;
+    padding: 2px 10px;
+    min-width: 34px;
+    color: #0f766e;
+    font-weight: 700;
+    font-size: 12px;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.status-lang-btn:hover {
+    background-color: rgba(16, 185, 129, 0.26);
+    border-color: rgba(16, 185, 129, 0.55);
+}
+
+.status-lang-btn.lang-ar {
+    background-color: rgba(212, 175, 55, 0.18);
+    border-color: rgba(212, 175, 55, 0.45);
+    color: #9a6b00;
+}
+
+.status-clock-label {
+    color: #0b1930;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding: 0 4px;
+}
+
+/* ============================================================================
+ * Overlay 1: App Drawer (Launcher)
+ * ============================================================================ */
+
+.launcher-card {
+    border-radius: 24px;
+    padding: 18px 20px 16px 20px;
+}
+
+.launcher-search-box {
+    background-color: rgba(255, 255, 255, 0.82);
+    border: 1px solid rgba(15, 35, 45, 0.12);
+    border-radius: 999px;
+    padding: 6px 16px;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.launcher-search-box:focus-within {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-color: rgba(16, 185, 129, 0.75);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+}
+
+.launcher-search-icon {
+    color: #0f766e;
+    opacity: 0.85;
+}
+
+.launcher-search-entry {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: #0b1930;
+    font-size: 14px;
+    font-weight: 500;
+    min-height: 30px;
+}
+
+.launcher-scroll {
+    background: transparent;
+}
+
+.launcher-grid {
+    background: transparent;
+    padding: 6px 2px;
+}
+
+.launcher-app-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 16px;
+    padding: 10px 6px;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.launcher-app-btn:hover,
+.launcher-app-btn:focus {
+    background-color: rgba(255, 255, 255, 0.78);
+    border-color: rgba(16, 185, 129, 0.42);
+    color: #0b1930;
+    transform: translateY(-2px);
+}
+
+.launcher-app-btn.top-match {
+    background-color: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.34);
+}
+
+.launcher-app-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: #18262f;
+}
+
+.launcher-empty-label {
+    color: rgba(24, 38, 47, 0.58);
+    font-size: 13px;
+    padding: 36px 0;
+}
+
+/* ============================================================================
+ * Overlay 2: Quick Settings
+ * ============================================================================ */
+
+.quicksettings-card {
+    border-radius: 22px;
+    padding: 16px 18px;
+}
+
+.panel-header-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #0b1930;
+}
+
+.panel-header-sub {
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(24, 38, 47, 0.62);
+}
+
+.qs-row {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.82);
+    border-radius: 16px;
+    padding: 8px 12px;
+}
+
+.qs-icon-btn {
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+    padding: 4px;
+    min-width: 28px;
+    min-height: 28px;
+    color: #0f766e;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.qs-icon-btn:hover {
+    background-color: rgba(16, 185, 129, 0.16);
+}
+
+.qs-value-label {
+    min-width: 38px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #0b1930;
+}
+
+.qs-scale trough {
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: rgba(11, 25, 48, 0.14);
+}
+
+.qs-scale highlight {
+    min-height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #10b981, #0f766e);
+}
+
+.qs-scale slider {
+    min-width: 16px;
+    min-height: 16px;
+    border-radius: 999px;
+    background-color: #ffffff;
+    border: 2px solid #10b981;
+    box-shadow: 0 2px 6px rgba(15, 35, 45, 0.22);
+    margin: -5px 0;
+}
+
+.qs-power-btn {
+    background-color: rgba(255, 255, 255, 0.64);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    border-radius: 14px;
+    padding: 10px 8px;
+    color: #18262f;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.qs-power-btn:hover {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-color: rgba(16, 185, 129, 0.50);
+    color: #0b1930;
+    transform: translateY(-1px);
+}
+
+.qs-power-btn.power-danger:hover {
+    background-color: rgba(220, 38, 38, 0.14);
+    border-color: rgba(220, 38, 38, 0.45);
+    color: #b91c1c;
+}
+
+/* ============================================================================
+ * Overlay 3: Quick Shortcuts & Clipboard History
+ * ============================================================================ */
+
+.shortcuts-card {
+    border-radius: 22px;
+    padding: 14px;
+}
+
+.shortcut-action-btn {
+    background-color: rgba(255, 255, 255, 0.48);
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 9px 12px;
+    color: #18262f;
+    font-weight: 600;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.shortcut-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.90);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #0b1930;
+    transform: translateY(-1px);
+}
+
+.shortcut-action-btn.action-danger:hover {
+    background-color: rgba(220, 38, 38, 0.12);
+    border-color: rgba(220, 38, 38, 0.42);
+    color: #b91c1c;
+}
+
+.shortcut-icon {
+    color: #0f766e;
+}
+
+.shortcut-sub-btn {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(15, 35, 45, 0.10);
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.shortcut-sub-btn:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+.clip-item-btn {
+    background-color: rgba(255, 255, 255, 0.54);
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 8px 10px;
+    color: #18262f;
+    font-size: 12px;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.clip-item-btn:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+/* ============================================================================
+ * Overlay 4: Gulf AI Bar
+ * ============================================================================ */
+
+.ai-pill-card {
+    border-radius: 999px;
+    padding: 8px 12px 8px 18px;
+}
+
+.ai-pill-card.ai-expanded {
+    border-radius: 24px;
+    padding: 12px 16px;
+}
+
+.ai-sparkle {
+    font-size: 16px;
+    font-weight: 700;
+    color: #0f766e;
+}
+
+.ai-entry {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: #0b1930;
+    font-size: 14px;
+    font-weight: 500;
+    min-height: 34px;
+}
+
+.ai-send-btn {
+    background: linear-gradient(135deg, #10b981, #0f766e);
+    color: #ffffff;
+    border: none;
+    border-radius: 999px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    box-shadow: none;
+    transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-send-btn:hover {
+    background: linear-gradient(135deg, #059669, #0f766e);
+    transform: translateY(-1px);
+}
+
+.ai-status-label {
+    color: rgba(24, 38, 47, 0.78);
+    font-size: 12px;
+    padding: 8px 4px 2px 4px;
+}
+
+/* ============================================================================
+ * Overlay 5: OSD Pill (Volume / Brightness)
+ * ============================================================================ */
+
+.osd-pill-card {
+    border-radius: 999px;
+    padding: 10px 18px;
+}
+
+.osd-icon {
+    color: #0f766e;
+}
+
+.osd-progress trough {
+    min-height: 7px;
+    min-width: 150px;
+    border-radius: 999px;
+    background-color: rgba(11, 25, 48, 0.14);
+}
+
+.osd-progress progress {
+    min-height: 7px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #10b981, #0f766e);
+}
+
+.osd-label {
+    min-width: 42px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #0b1930;
+}

@@ -11,16 +11,6 @@ if [[ ! -f "${USER_CONF}" ]] || grep -q "gulf-os-managed" "${USER_CONF}"; then
     cp -f "${DEFAULT_CONF}" "${USER_CONF}"
 fi
 
-ROFI_DIR="${HOME}/.config/rofi"
-ROFI_USER_CONF="${ROFI_DIR}/config.rasi"
-ROFI_DEFAULT_CONF="/etc/xdg/rofi/config.rasi"
-
-mkdir -p "${ROFI_DIR}"
-
-if [[ ! -f "${ROFI_USER_CONF}" ]] || grep -q "gulf-os-managed" "${ROFI_USER_CONF}"; then
-    cp -f "${ROFI_DEFAULT_CONF}" "${ROFI_USER_CONF}"
-fi
-
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=niri
 

@@ -1,0 +1,325 @@
+mod ai_bar;
+mod desktop_entries;
+mod ipc;
+mod launcher;
+mod niri;
+mod osd;
+mod overlays;
+mod quicksettings;
+mod shelf;
+mod shortcuts;
+mod sysinfo;
+
+use ai_bar::AiBarOverlay;
+use desktop_entries::scan_desktop_entries;
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, Application, CssProvider};
+use gtk4 as gtk;
+use ipc::{OverlayKind, ShellCommand};
+use launcher::LauncherOverlay;
+use osd::OsdPill;
+use quicksettings::QuickSettingsOverlay;
+use shelf::BottomShelf;
+use shortcuts::ShortcutsOverlay;
+use std::cell::RefCell;
+use std::env;
+use std::fs;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+const STYLE_CSS: &str = include_str!("style.css");
+
+thread_local! {
+    static COMMAND_DISPATCHER: RefCell<Option<Rc<dyn Fn(ShellCommand)>>> = const { RefCell::new(None) };
+    static NIRI_DISPATCHER: RefCell<Option<Rc<dyn Fn(niri::NiriSnapshot)>>> = const { RefCell::new(None) };
+}
+
+struct ShellController {
+    app: Application,
+    shelf: BottomShelf,
+    launcher: LauncherOverlay,
+    quicksettings: QuickSettingsOverlay,
+    shortcuts: ShortcutsOverlay,
+    ai_bar: AiBarOverlay,
+    osd: OsdPill,
+    active_overlay: RefCell<Option<OverlayKind>>,
+}
+
+impl ShellController {
+    fn toggle_overlay(&self, kind: OverlayKind) {
+        let current = *self.active_overlay.borrow();
+        if current == Some(kind) {
+            *self.active_overlay.borrow_mut() = None;
+            self.shelf.set_active_overlay(None);
+            self.close_overlay_animated(kind);
+            return;
+        }
+
+        // Hide any other open overlay immediately before opening the requested one.
+        if let Some(prev) = current {
+            self.close_overlay_immediate(prev);
+        }
+
+        *self.active_overlay.borrow_mut() = Some(kind);
+        self.shelf.set_active_overlay(Some(kind));
+
+        match kind {
+            OverlayKind::Launcher => self.launcher.open(),
+            OverlayKind::QuickSettings => self.quicksettings.open(),
+            OverlayKind::Shortcuts => self.shortcuts.open(),
+            OverlayKind::Ai => self.ai_bar.open(),
+        }
+    }
+
+    fn clear_if_active(&self, kind: OverlayKind) {
+        let mut active = self.active_overlay.borrow_mut();
+        if *active == Some(kind) {
+            *active = None;
+            self.shelf.set_active_overlay(None);
+        }
+    }
+
+    fn close_overlay_animated(&self, kind: OverlayKind) {
+        match kind {
+            OverlayKind::Launcher => self.launcher.host.close(),
+            OverlayKind::QuickSettings => self.quicksettings.host.close(),
+            OverlayKind::Shortcuts => self.shortcuts.host.close(),
+            OverlayKind::Ai => self.ai_bar.host.close(),
+        }
+    }
+
+    fn close_overlay_immediate(&self, kind: OverlayKind) {
+        match kind {
+            OverlayKind::Launcher => self.launcher.host.close_immediate(),
+            OverlayKind::QuickSettings => self.quicksettings.host.close_immediate(),
+            OverlayKind::Shortcuts => self.shortcuts.host.close_immediate(),
+            OverlayKind::Ai => self.ai_bar.host.close_immediate(),
+        }
+    }
+
+    fn handle_command(&self, cmd: ShellCommand) {
+        match cmd {
+            ShellCommand::Toggle(kind) => self.toggle_overlay(kind),
+            ShellCommand::Osd(kind) => self.osd.show(kind),
+            ShellCommand::Quit => {
+                let _ = fs::remove_file(ipc::socket_path());
+                self.app.quit();
+            }
+        }
+    }
+}
+
+fn handle_cli_args() -> Option<ExitCode> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        if ipc::is_instance_running() {
+            eprintln!("gulf-shell: already running");
+            return Some(ExitCode::SUCCESS);
+        }
+        return None;
+    }
+
+    match args[0].as_str() {
+        "--toggle" => {
+            let Some(target) = args.get(1).and_then(|s| ipc::parse_overlay(s)) else {
+                eprintln!("Usage: gulf-shell --toggle <launcher|shortcuts|ai|quicksettings>");
+                return Some(ExitCode::FAILURE);
+            };
+            match ipc::send_command(ShellCommand::Toggle(target)) {
+                Ok(()) => Some(ExitCode::SUCCESS),
+                Err(err) => {
+                    eprintln!("{}", err);
+                    Some(ExitCode::FAILURE)
+                }
+            }
+        }
+        "--osd" => {
+            let Some(kind) = args.get(1).and_then(|s| ipc::parse_osd(s)) else {
+                eprintln!("Usage: gulf-shell --osd <volume|brightness>");
+                return Some(ExitCode::FAILURE);
+            };
+            match ipc::send_command(ShellCommand::Osd(kind)) {
+                Ok(()) => Some(ExitCode::SUCCESS),
+                Err(err) => {
+                    eprintln!("{}", err);
+                    Some(ExitCode::FAILURE)
+                }
+            }
+        }
+        "--quit" => {
+            let _ = ipc::send_command(ShellCommand::Quit);
+            Some(ExitCode::SUCCESS)
+        }
+        "--replace" => {
+            if ipc::is_instance_running() {
+                let _ = ipc::send_command(ShellCommand::Quit);
+                for _ in 0..20 {
+                    if !ipc::is_instance_running() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+            None
+        }
+        "--help" | "-h" => {
+            println!("Gulf OS Desktop Shell (gulf-shell)");
+            println!("  gulf-shell                                           Start desktop shell");
+            println!("  gulf-shell --toggle <launcher|shortcuts|ai|quicksettings>");
+            println!("  gulf-shell --osd <volume|brightness>");
+            println!(
+                "  gulf-shell --replace                                 Restart running shell"
+            );
+            Some(ExitCode::SUCCESS)
+        }
+        other => {
+            eprintln!("gulf-shell: unknown argument '{}'", other);
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn load_css() {
+    let provider = CssProvider::new();
+    provider.load_from_string(STYLE_CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+fn build_shell(app: &Application) {
+    load_css();
+
+    let shared_entries = Rc::new(RefCell::new(scan_desktop_entries()));
+    let controller_slot: Rc<RefCell<Option<Rc<ShellController>>>> = Rc::new(RefCell::new(None));
+
+    // Shelf
+    let shelf = {
+        let ctrl_slot = controller_slot.clone();
+        BottomShelf::new(app, shared_entries.clone(), move |kind| {
+            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                ctrl.toggle_overlay(kind);
+            }
+        })
+    };
+
+    // Overlays
+    let launcher = {
+        let ctrl_slot = controller_slot.clone();
+        LauncherOverlay::new(app, shared_entries.clone(), move || {
+            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                ctrl.clear_if_active(OverlayKind::Launcher);
+            }
+        })
+    };
+
+    let quicksettings = {
+        let ctrl_slot = controller_slot.clone();
+        QuickSettingsOverlay::new(app, move || {
+            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                ctrl.clear_if_active(OverlayKind::QuickSettings);
+            }
+        })
+    };
+
+    let shortcuts = {
+        let ctrl_slot = controller_slot.clone();
+        let shelf_for_lang = shelf.clone();
+        ShortcutsOverlay::new(
+            app,
+            move || {
+                shelf_for_lang.refresh_language_now();
+            },
+            move || {
+                if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                    ctrl.clear_if_active(OverlayKind::Shortcuts);
+                }
+            },
+        )
+    };
+
+    let ai_bar = {
+        let ctrl_slot = controller_slot.clone();
+        AiBarOverlay::new(app, move || {
+            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                ctrl.clear_if_active(OverlayKind::Ai);
+            }
+        })
+    };
+
+    let osd = OsdPill::new(app);
+
+    let controller = Rc::new(ShellController {
+        app: app.clone(),
+        shelf: shelf.clone(),
+        launcher,
+        quicksettings,
+        shortcuts,
+        ai_bar,
+        osd,
+        active_overlay: RefCell::new(None),
+    });
+
+    *controller_slot.borrow_mut() = Some(controller.clone());
+
+    // Register thread-local dispatchers invoked safely on the GTK main loop
+    COMMAND_DISPATCHER.with(|slot| {
+        let ctrl = controller.clone();
+        *slot.borrow_mut() = Some(Rc::new(move |cmd| ctrl.handle_command(cmd)));
+    });
+
+    NIRI_DISPATCHER.with(|slot| {
+        let shelf_c = shelf.clone();
+        *slot.borrow_mut() = Some(Rc::new(move |snap| shelf_c.apply_niri_snapshot(snap)));
+    });
+
+    // Start Unix socket IPC listener (0% CPU when idle)
+    ipc::start_listener(|cmd| {
+        glib::MainContext::default().invoke(move || {
+            COMMAND_DISPATCHER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(cmd);
+                }
+            });
+        });
+    });
+
+    // Start Niri event-stream watcher (0% CPU when idle)
+    niri::start_event_watcher(|snap| {
+        glib::MainContext::default().invoke(move || {
+            NIRI_DISPATCHER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(snap);
+                }
+            });
+        });
+    });
+}
+
+fn main() -> ExitCode {
+    if let Some(code) = handle_cli_args() {
+        return code;
+    }
+
+    let app = Application::builder()
+        .application_id("org.gulfos.shell")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    app.connect_activate(build_shell);
+
+    let gtk_code = app.run_with_args::<&str>(&[]);
+    let _ = fs::remove_file(ipc::socket_path());
+
+    if gtk_code == glib::ExitCode::SUCCESS {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

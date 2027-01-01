@@ -1,0 +1,524 @@
+use crate::desktop_entries::{build_icon_image, find_entry_for_app_id, DesktopEntry};
+use crate::ipc::OverlayKind;
+use crate::niri::{self, KeyboardLayouts, NiriSnapshot, NiriWindow};
+use crate::sysinfo::{self, NetKind};
+use gtk::prelude::*;
+use gtk::{
+    gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox,
+    GestureClick, IconTheme, Image, Label, Orientation, Separator,
+};
+use gtk4 as gtk;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::RefCell;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+struct PinnedApp {
+    name: &'static str,
+    match_tokens: &'static [&'static str],
+    icon_candidates: &'static [&'static str],
+    cmd: &'static [&'static str],
+}
+
+const PINNED_APPS: &[PinnedApp] = &[
+    PinnedApp {
+        name: "Brave Browser",
+        match_tokens: &["brave"],
+        icon_candidates: &["brave-browser", "brave-desktop", "web-browser"],
+        cmd: &["brave-browser", "--ozone-platform=wayland"],
+    },
+    PinnedApp {
+        name: "Terminal",
+        match_tokens: &["foot"],
+        icon_candidates: &["foot", "utilities-terminal"],
+        cmd: &["foot"],
+    },
+];
+
+#[derive(Clone)]
+pub struct BottomShelf {
+    shortcuts_btn: Button,
+    ai_btn: Button,
+    launcher_btn: Button,
+    status_pill: GtkBox,
+    dock_items_box: GtkBox,
+    net_icon: Image,
+    net_btn: Button,
+    bat_btn: Button,
+    bat_icon: Image,
+    bat_label: Label,
+    lang_btn: Button,
+    clock_label: Label,
+    desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
+    last_windows: Rc<RefCell<Vec<NiriWindow>>>,
+}
+
+impl BottomShelf {
+    pub fn new<F>(
+        app: &Application,
+        desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
+        on_toggle: F,
+    ) -> Self
+    where
+        F: Fn(OverlayKind) + 'static,
+    {
+        let on_toggle = Rc::new(on_toggle);
+
+        let window = ApplicationWindow::builder()
+            .application(app)
+            .title("Gulf OS Shelf")
+            .decorated(false)
+            .build();
+        window.add_css_class("transparent-window");
+
+        window.init_layer_shell();
+        window.set_namespace(Some("gulf-shell-shelf"));
+        window.set_layer(Layer::Top);
+        window.set_anchor(Edge::Bottom, true);
+        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_exclusive_zone(64);
+        window.set_margin(Edge::Bottom, 10);
+        window.set_margin(Edge::Left, 14);
+        window.set_margin(Edge::Right, 14);
+        window.set_keyboard_mode(KeyboardMode::None);
+
+        let root = CenterBox::new();
+        root.set_hexpand(true);
+
+        // ====================================================================
+        // Left: 2 separate pills (⌘ Shortcuts + ✦ Gulf AI)
+        // ====================================================================
+        let left_box = GtkBox::new(Orientation::Horizontal, 10);
+        left_box.set_valign(Align::Center);
+
+        let shortcuts_btn = Button::with_label("⌘ Shortcuts");
+        shortcuts_btn.set_widget_name("shortcuts-pill");
+        shortcuts_btn.set_tooltip_text(Some("Quick Shortcuts & Actions"));
+        {
+            let toggle = on_toggle.clone();
+            shortcuts_btn.connect_clicked(move |_| toggle(OverlayKind::Shortcuts));
+        }
+
+        let ai_btn = Button::with_label("✦ Gulf AI");
+        ai_btn.set_widget_name("gulf-ai-pill");
+        ai_btn.set_tooltip_text(Some("Gulf AI (Mod+Ctrl+Space)"));
+        {
+            let toggle = on_toggle.clone();
+            ai_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
+        }
+
+        left_box.append(&shortcuts_btn);
+        left_box.append(&ai_btn);
+
+        // ====================================================================
+        // Center: 1 floating Dock pill (Launcher | Pinned Apps + Running Apps)
+        // ====================================================================
+        let dock_pill = GtkBox::new(Orientation::Horizontal, 6);
+        dock_pill.set_widget_name("dock-pill");
+        dock_pill.set_valign(Align::Center);
+
+        let launcher_btn = Button::with_label("✦");
+        launcher_btn.add_css_class("dock-launcher-btn");
+        launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
+        {
+            let toggle = on_toggle.clone();
+            launcher_btn.connect_clicked(move |_| toggle(OverlayKind::Launcher));
+        }
+
+        let sep = Separator::new(Orientation::Vertical);
+        sep.add_css_class("dock-separator");
+
+        let dock_items_box = GtkBox::new(Orientation::Horizontal, 4);
+        dock_items_box.set_valign(Align::Center);
+
+        dock_pill.append(&launcher_btn);
+        dock_pill.append(&sep);
+        dock_pill.append(&dock_items_box);
+
+        // ====================================================================
+        // Right: 1 floating Status Pill (Network, Battery, EN/AR, Clock)
+        // ====================================================================
+        let status_pill = GtkBox::new(Orientation::Horizontal, 4);
+        status_pill.set_widget_name("status-pill");
+        status_pill.set_valign(Align::Center);
+
+        // Network icon (NO "ETH" text; IP/interface shown in tooltip)
+        let net_icon = Image::from_icon_name("network-offline-symbolic");
+        net_icon.set_pixel_size(16);
+        let net_btn = Button::new();
+        net_btn.add_css_class("status-segment-btn");
+        net_btn.set_child(Some(&net_icon));
+        {
+            let toggle = on_toggle.clone();
+            net_btn.connect_clicked(move |_| toggle(OverlayKind::QuickSettings));
+        }
+
+        // Battery (hidden cleanly in VM when /sys/class/power_supply/BAT* absent)
+        let bat_inner = GtkBox::new(Orientation::Horizontal, 4);
+        bat_inner.set_valign(Align::Center);
+        let bat_icon = Image::from_icon_name("battery-level-100-symbolic");
+        bat_icon.set_pixel_size(16);
+        let bat_label = Label::new(Some("100%"));
+        bat_inner.append(&bat_icon);
+        bat_inner.append(&bat_label);
+
+        let bat_btn = Button::new();
+        bat_btn.add_css_class("status-segment-btn");
+        bat_btn.set_child(Some(&bat_inner));
+        bat_btn.set_visible(false);
+        {
+            let toggle = on_toggle.clone();
+            bat_btn.connect_clicked(move |_| toggle(OverlayKind::QuickSettings));
+        }
+
+        // EN / AR Language Indicator (click switches layout immediately)
+        let lang_btn = Button::with_label("EN");
+        lang_btn.add_css_class("status-lang-btn");
+        lang_btn.set_tooltip_text(Some("Keyboard layout (click or Alt+Shift to switch)"));
+
+        // Clock (HH:MM) — clickable to toggle Quick Settings
+        let clock_label = Label::new(Some("00:00"));
+        clock_label.add_css_class("status-clock-label");
+        let clock_btn = Button::new();
+        clock_btn.add_css_class("status-segment-btn");
+        clock_btn.set_child(Some(&clock_label));
+        clock_btn.set_tooltip_text(Some("Quick Settings"));
+        {
+            let toggle = on_toggle.clone();
+            clock_btn.connect_clicked(move |_| toggle(OverlayKind::QuickSettings));
+        }
+
+        status_pill.append(&net_btn);
+        status_pill.append(&bat_btn);
+        status_pill.append(&lang_btn);
+        status_pill.append(&clock_btn);
+
+        root.set_start_widget(Some(&left_box));
+        root.set_center_widget(Some(&dock_pill));
+        root.set_end_widget(Some(&status_pill));
+
+        window.set_child(Some(&root));
+        window.present();
+
+        let shelf = Self {
+            shortcuts_btn,
+            ai_btn,
+            launcher_btn,
+            status_pill,
+            dock_items_box,
+            net_icon,
+            net_btn,
+            bat_btn,
+            bat_icon,
+            bat_label,
+            lang_btn: lang_btn.clone(),
+            clock_label,
+            desktop_entries,
+            last_windows: Rc::new(RefCell::new(Vec::new())),
+        };
+
+        // Language click switches Niri layout and updates badge immediately
+        {
+            let shelf_c = shelf.clone();
+            lang_btn.connect_clicked(move |_| {
+                niri::switch_layout_next();
+                shelf_c.refresh_language_now();
+            });
+        }
+
+        // Initial render of dock, status, and clock
+        shelf.rebuild_dock(&[]);
+        shelf.refresh_system_status();
+        shelf.refresh_clock();
+
+        // Update clock every second
+        {
+            let shelf_c = shelf.clone();
+            glib::timeout_add_seconds_local(1, move || {
+                shelf_c.refresh_clock();
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Update network & battery status every 5 seconds
+        {
+            let shelf_c = shelf.clone();
+            glib::timeout_add_seconds_local(5, move || {
+                shelf_c.refresh_system_status();
+                glib::ControlFlow::Continue
+            });
+        }
+
+        shelf
+    }
+
+    pub fn set_active_overlay(&self, active: Option<OverlayKind>) {
+        set_css_flag(
+            &self.shortcuts_btn,
+            "pill-active",
+            active == Some(OverlayKind::Shortcuts),
+        );
+        set_css_flag(&self.ai_btn, "pill-active", active == Some(OverlayKind::Ai));
+        set_css_flag(
+            &self.launcher_btn,
+            "pill-active",
+            active == Some(OverlayKind::Launcher),
+        );
+        set_css_flag(
+            &self.status_pill,
+            "pill-active",
+            active == Some(OverlayKind::QuickSettings),
+        );
+    }
+
+    pub fn apply_niri_snapshot(&self, snap: NiriSnapshot) {
+        if let Some(layouts) = &snap.layouts {
+            self.apply_language(layouts);
+        }
+        if *self.last_windows.borrow() != snap.windows {
+            self.rebuild_dock(&snap.windows);
+            *self.last_windows.borrow_mut() = snap.windows;
+        }
+    }
+
+    pub fn refresh_language_now(&self) {
+        if let Some(layouts) = niri::query_keyboard_layouts() {
+            self.apply_language(&layouts);
+        }
+    }
+
+    fn apply_language(&self, layouts: &KeyboardLayouts) {
+        let (code, full_name) = niri::short_layout_code(layouts);
+        self.lang_btn.set_label(code);
+        self.lang_btn.set_tooltip_text(Some(&format!(
+            "Keyboard: {} (click or Alt+Shift)",
+            full_name
+        )));
+        set_css_flag(&self.lang_btn, "lang-ar", code == "AR");
+    }
+
+    fn refresh_clock(&self) {
+        if let Ok(now) = glib::DateTime::now_local() {
+            if let Ok(t) = now.format("%H:%M") {
+                self.clock_label.set_text(&t);
+            }
+            if let Ok(date_tip) = now.format("%A, %d %B %Y") {
+                self.clock_label.set_tooltip_text(Some(&date_tip));
+            }
+        }
+    }
+
+    fn refresh_system_status(&self) {
+        let net = sysinfo::read_network_status();
+        self.net_icon.set_icon_name(Some(net.icon_name()));
+        self.net_btn.set_tooltip_text(Some(&net.tooltip()));
+        set_css_flag(
+            &self.net_btn,
+            "status-net-offline",
+            net.kind == NetKind::Disconnected,
+        );
+
+        if let Some(bat) = sysinfo::read_battery_status() {
+            self.bat_btn.set_visible(true);
+            self.bat_icon.set_icon_name(Some(bat.icon_name()));
+            self.bat_label.set_text(&format!("{}%", bat.capacity));
+            self.bat_btn.set_tooltip_text(Some(&format!(
+                "Battery: {}% ({})",
+                bat.capacity, bat.status_text
+            )));
+            set_css_flag(
+                &self.bat_btn,
+                "status-bat-charging",
+                bat.charging || bat.full,
+            );
+            set_css_flag(
+                &self.bat_btn,
+                "status-bat-low",
+                !bat.charging && bat.capacity <= 15,
+            );
+        } else {
+            self.bat_btn.set_visible(false);
+        }
+    }
+
+    fn rebuild_dock(&self, windows: &[NiriWindow]) {
+        while let Some(child) = self.dock_items_box.first_child() {
+            self.dock_items_box.remove(&child);
+        }
+
+        let mut matched_window_ids: Vec<u64> = Vec::new();
+        let entries = self.desktop_entries.borrow();
+
+        // 1. Pinned apps (Brave, Terminal) with live running/focus dot & focus-on-click
+        for pinned in PINNED_APPS {
+            let matching_wins: Vec<&NiriWindow> = windows
+                .iter()
+                .filter(|w| window_matches_tokens(w, pinned.match_tokens))
+                .collect();
+
+            for w in &matching_wins {
+                matched_window_ids.push(w.id);
+            }
+
+            let is_running = !matching_wins.is_empty();
+            let is_focused = matching_wins.iter().any(|w| w.is_focused);
+            let target_win_id = matching_wins
+                .iter()
+                .find(|w| w.is_focused)
+                .or_else(|| matching_wins.first())
+                .map(|w| w.id);
+
+            let icon_name = pick_available_icon(pinned.icon_candidates);
+            let icon = build_icon_image(Some(icon_name), 26);
+
+            let btn = make_dock_button(icon, is_running, is_focused);
+            let tip = if let Some(w) = matching_wins.first() {
+                if let Some(title) = &w.title {
+                    if !title.is_empty() {
+                        format!("{} — {}", pinned.name, title)
+                    } else {
+                        pinned.name.to_string()
+                    }
+                } else {
+                    pinned.name.to_string()
+                }
+            } else {
+                pinned.name.to_string()
+            };
+            btn.set_tooltip_text(Some(&tip));
+
+            let cmd_args: Vec<String> = pinned.cmd.iter().map(|s| s.to_string()).collect();
+            let cmd_for_click = cmd_args.clone();
+            btn.connect_clicked(move |_| {
+                if let Some(id) = target_win_id {
+                    niri::focus_window(id);
+                } else {
+                    spawn_detached(&cmd_for_click);
+                }
+            });
+
+            // Middle click always spawns a fresh instance
+            let mid_click = GestureClick::new();
+            mid_click.set_button(2);
+            mid_click.connect_released(move |_, _, _, _| {
+                spawn_detached(&cmd_args);
+            });
+            btn.add_controller(mid_click);
+
+            self.dock_items_box.append(&btn);
+        }
+
+        // 2. Other running Niri windows not covered by pinned apps
+        for win in windows {
+            if matched_window_ids.contains(&win.id) {
+                continue;
+            }
+            let app_id = win.app_id.as_deref().unwrap_or("");
+            let matched_entry = find_entry_for_app_id(&entries, app_id);
+            let icon_opt =
+                matched_entry
+                    .and_then(|e| e.icon.as_deref())
+                    .or(if !app_id.is_empty() {
+                        Some(app_id)
+                    } else {
+                        None
+                    });
+            let icon = build_icon_image(icon_opt, 26);
+
+            let btn = make_dock_button(icon, true, win.is_focused);
+            let tooltip = win
+                .title
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .or_else(|| matched_entry.map(|e| e.name.as_str()))
+                .or(if !app_id.is_empty() {
+                    Some(app_id)
+                } else {
+                    None
+                })
+                .unwrap_or("Application");
+            btn.set_tooltip_text(Some(tooltip));
+
+            let win_id = win.id;
+            btn.connect_clicked(move |_| {
+                niri::focus_window(win_id);
+            });
+
+            self.dock_items_box.append(&btn);
+        }
+    }
+}
+
+fn make_dock_button(icon: Image, running: bool, focused: bool) -> Button {
+    let vbox = GtkBox::new(Orientation::Vertical, 1);
+    vbox.set_halign(Align::Center);
+    vbox.set_valign(Align::Center);
+
+    icon.set_halign(Align::Center);
+
+    let dot = GtkBox::new(Orientation::Horizontal, 0);
+    dot.add_css_class("dock-dot");
+    dot.set_halign(Align::Center);
+    if focused {
+        dot.add_css_class("dock-dot-focused");
+    } else if running {
+        dot.add_css_class("dock-dot-running");
+    }
+
+    vbox.append(&icon);
+    vbox.append(&dot);
+
+    let btn = Button::new();
+    btn.add_css_class("dock-item-btn");
+    if focused {
+        btn.add_css_class("dock-focused");
+    } else if running {
+        btn.add_css_class("dock-running");
+    }
+    btn.set_child(Some(&vbox));
+    btn
+}
+
+fn window_matches_tokens(win: &NiriWindow, tokens: &[&str]) -> bool {
+    let app_id = win.app_id.as_deref().unwrap_or("").to_ascii_lowercase();
+    tokens.iter().any(|tok| app_id.contains(tok))
+}
+
+fn pick_available_icon(candidates: &[&'static str]) -> &'static str {
+    if let Some(display) = gdk::Display::default() {
+        let theme = IconTheme::for_display(&display);
+        for &name in candidates {
+            if theme.has_icon(name) {
+                return name;
+            }
+        }
+    }
+    candidates
+        .last()
+        .copied()
+        .unwrap_or("application-x-executable")
+}
+
+fn spawn_detached(args: &[String]) {
+    let Some(program) = args.first() else {
+        return;
+    };
+    let mut cmd = Command::new(program);
+    if args.len() > 1 {
+        cmd.args(&args[1..]);
+    }
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class: &str, active: bool) {
+    if active {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}

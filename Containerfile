@@ -1,19 +1,26 @@
-# المرحلة الأولى: بناء gulf-greeter بـ Rust + GTK4
+# المرحلة الأولى: بناء gulf-greeter و gulf-shell بـ Rust + GTK4
 FROM quay.io/fedora/fedora-bootc:latest AS greeter-builder
-RUN dnf install -y cargo rustc gtk4-devel pkgconf-pkg-config gcc && dnf clean all
-WORKDIR /build
+RUN dnf install -y cargo rustc gtk4-devel gtk4-layer-shell-devel pkgconf-pkg-config gcc && dnf clean all
+
+WORKDIR /build/greeter
 COPY greeter/Cargo.toml ./Cargo.toml
 COPY greeter/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release && \
     mkdir -p /build/wallpapers && \
-    /build/target/release/gen-wallpaper /build/wallpapers
+    /build/greeter/target/release/gen-wallpaper /build/wallpapers
+
+WORKDIR /build/gulf-shell
+COPY apps/gulf-shell/Cargo.toml ./Cargo.toml
+COPY apps/gulf-shell/src ./src
+RUN CARGO_HOME=/tmp/cargo cargo build --release
 
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
 # - Core desktop, gaming & system: niri, xwayland-satellite, foot, swaybg,
-#   waybar, rofi, wl-clipboard, gamescope, NetworkManager, pipewire,
-#   wireplumber, zram-generator, papirus-icon-theme, papirus-icon-theme-dark
+#   gtk4, gtk4-layer-shell, wl-clipboard, cliphist, brightnessctl, gamescope,
+#   NetworkManager, pipewire, wireplumber, spice-vdagent, zram-generator,
+#   papirus-icon-theme, papirus-icon-theme-dark
 # - Typography (AGENTS.md + Unicode/Arabic/Symbols): julietaula-montserrat-fonts
 #   (Montserrat, OFL-1.1), ibm-plex-sans-arabic-fonts (IBM Plex Sans Arabic,
 #   OFL-1.1), google-noto-sans-fonts, google-noto-sans-arabic-fonts,
@@ -37,14 +44,17 @@ RUN set -eux && \
         gamescope \
         foot \
         swaybg \
-        waybar \
-        rofi \
         procps-ng \
+        gtk4 \
+        gtk4-layer-shell \
         wl-clipboard \
+        cliphist \
+        brightnessctl \
         brave-browser \
         NetworkManager \
         pipewire \
         wireplumber \
+        spice-vdagent \
         zram-generator \
         fontconfig \
         julietaula-montserrat-fonts \
@@ -72,50 +82,35 @@ RUN set -eux && \
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
 COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
-COPY system_files/etc/xdg/waybar/config.jsonc /etc/xdg/waybar/config.jsonc
-COPY system_files/etc/xdg/waybar/style.css /etc/xdg/waybar/style.css
-COPY system_files/etc/xdg/rofi/config.rasi /etc/xdg/rofi/config.rasi
-COPY system_files/etc/xdg/rofi/gulf-launcher.rasi /etc/xdg/rofi/gulf-launcher.rasi
-COPY system_files/etc/xdg/rofi/gulf-menu.rasi /etc/xdg/rofi/gulf-menu.rasi
-COPY system_files/etc/xdg/rofi/gulf-ai.rasi /etc/xdg/rofi/gulf-ai.rasi
 COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
-COPY system_files/usr/bin/gulf-rofi-toggle /usr/bin/gulf-rofi-toggle
-COPY system_files/usr/bin/gulf-ai-bar /usr/bin/gulf-ai-bar
-COPY system_files/usr/bin/gulf-shortcuts /usr/bin/gulf-shortcuts
-RUN chmod 0755 /usr/bin/gulf-session /usr/bin/gulf-rofi-toggle /usr/bin/gulf-ai-bar /usr/bin/gulf-shortcuts && \
-    chmod 0644 /etc/xdg/waybar/config.jsonc /etc/xdg/waybar/style.css /etc/xdg/rofi/*.rasi && \
+RUN chmod 0755 /usr/bin/gulf-session && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 
-# Apply OS branding cleanly in /usr/lib/os-release (preserving Fedora ID/VERSION_ID),
-# ensure only core networking is enabled, and lint the bootc container layout.
-RUN set -eux && \
-    sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="Gulf OS 0.1 (Atomic)"/' /usr/lib/os-release && \
-    grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
-    systemctl enable NetworkManager.service && \
-    bootc container lint
-    RUN dnf install -y spice-vdagent wl-clipboard && \
-    dnf clean all && \
-    systemctl mask kmsconvt@.service && \
-    systemctl enable getty@tty1.service spice-vdagentd.service
-
-
-# تثبيت greetd + cage + GTK4 + أيقونات Adwaita + OpenSSL ونسخ gulf-greeter وخلفيات الدخول ونظام PIN
-RUN dnf install -y greetd cage gtk4 adwaita-icon-theme openssl && \
+# تثبيت greetd + cage + أيقونات Adwaita + OpenSSL ونسخ gulf-greeter و gulf-shell وخلفيات الدخول ونظام PIN
+RUN dnf install -y greetd cage adwaita-icon-theme openssl && \
     dnf clean all && \
     rm -rf /var/cache/dnf /var/cache/libdnf5
 
-COPY --from=greeter-builder /build/target/release/gulf-greeter /usr/bin/gulf-greeter
+COPY --from=greeter-builder /build/greeter/target/release/gulf-greeter /usr/bin/gulf-greeter
+COPY --from=greeter-builder /build/gulf-shell/target/release/gulf-shell /usr/bin/gulf-shell
 COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
 COPY greeter/system/pam-greetd /etc/pam.d/greetd
 COPY greeter/system/gulf-pin-auth /usr/libexec/gulf-pin-auth
 COPY greeter/system/gulf-set-pin /usr/bin/gulf-set-pin
 
-# تفعيل شاشة الدخول على tty1 مع إبقاء tty2 كشبكة أمان (Ctrl+Alt+F2)
-RUN chmod 0755 /usr/bin/gulf-greeter /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
+# Apply OS branding cleanly in /usr/lib/os-release (preserving Fedora ID/VERSION_ID),
+# enable core services (greetd on tty1, tty2 rescue shell, spice-vdagentd for GNOME Boxes),
+# and lint the bootc container layout.
+RUN set -eux && \
+    sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="Gulf OS 0.1 (Atomic)"/' /usr/lib/os-release && \
+    grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
+    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
     chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
+    systemctl mask kmsconvt@.service && \
     (systemctl disable getty@tty1.service || true) && \
-    systemctl enable greetd.service getty@tty2.service && \
-    systemctl set-default graphical.target
+    systemctl enable NetworkManager.service spice-vdagentd.service greetd.service getty@tty2.service && \
+    systemctl set-default graphical.target && \
+    bootc container lint
