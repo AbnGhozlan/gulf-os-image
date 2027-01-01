@@ -1,8 +1,21 @@
 [package]
 name = "gulf-greeter"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+
+[[bin]]
+name = "gulf-greeter"
+path = "src/main.rs"
+
+[[bin]]
+name = "gen-wallpaper"
+path = "src/gen_wallpaper.rs"
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_12"] }
 greetd_ipc = { version = "0.10", features = ["sync-codec"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+strip = true
+lto = true

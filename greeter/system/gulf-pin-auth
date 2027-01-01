@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH="/usr/bin:/bin"
+
+# Validate PAM_USER strictly to prevent path traversal or injection
+USER_NAME="${PAM_USER:-}"
+if [[ -z "$USER_NAME" || "$USER_NAME" == "." || "$USER_NAME" == ".." || ! "$USER_NAME" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    exit 1
+fi
+
+# Read exposed PAM authtok from stdin, stripping NUL/CR/LF
+PIN="$(tr -d '\0\r\n')"
+if [[ ! "$PIN" =~ ^[0-9]{4,8}$ ]]; then
+    exit 1
+fi
+
+HASH_FILE="/var/lib/gulf-os/pins/${USER_NAME}.hash"
+if [[ ! -f "$HASH_FILE" || -L "$HASH_FILE" || ! -r "$HASH_FILE" ]]; then
+    exit 1
+fi
+
+STORED_HASH="$(tr -d '\r\n' < "$HASH_FILE")"
+if [[ ! "$STORED_HASH" =~ ^\$6\$([A-Za-z0-9./]{1,16})\$[A-Za-z0-9./]+$ ]]; then
+    exit 1
+fi
+SALT="${BASH_REMATCH[1]}"
+
+COMPUTED_HASH="$(printf '%s\n' "$PIN" | openssl passwd -6 -salt "$SALT" -stdin)"
+if [[ -n "$COMPUTED_HASH" && "$COMPUTED_HASH" == "$STORED_HASH" ]]; then
+    exit 0
+fi
+
+exit 1

@@ -1,22 +1,22 @@
 .gulf-window {
-    background-color: #070e1a;
+    background-color: #060d19;
     color: #f4f7fb;
     font-family: "Montserrat", "IBM Plex Sans Arabic", sans-serif;
 }
 
 .bg-wallpaper {
-    filter: blur(28px);
+    opacity: 1;
 }
 
 .bg-fallback {
     background-image:
         radial-gradient(circle at 20% 22%, rgba(16, 185, 129, 0.24), transparent 46%),
         radial-gradient(circle at 82% 78%, rgba(212, 175, 55, 0.20), transparent 44%),
-        linear-gradient(145deg, #060c18 0%, #0b1930 52%, #071321 100%);
+        linear-gradient(145deg, #060d19 0%, #0b1930 52%, #071321 100%);
 }
 
 .gulf-scrim {
-    background-color: rgba(6, 12, 24, 0.38);
+    background-color: rgba(6, 13, 25, 0.34);
     opacity: 1;
     transition: opacity 320ms ease-out;
 }
@@ -67,16 +67,57 @@
     font-weight: 500;
     letter-spacing: 0.4px;
     color: #ffffff;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
+}
+
+.mode-switcher {
+    padding: 4px;
+    border-radius: 999px;
+    background-color: rgba(11, 25, 48, 0.50);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.30);
+}
+
+.mode-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: rgba(235, 242, 250, 0.74);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 6px 14px;
+    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.mode-btn:hover {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.mode-btn.mode-btn-active {
+    background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(16, 185, 129, 0.18));
+    border-color: rgba(16, 185, 129, 0.62);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(16, 185, 129, 0.22);
+}
+
+.btn-icon {
+    -gtk-icon-style: symbolic;
 }
 
 .glass-pill {
-    min-width: 310px;
-    padding: 6px 8px 6px 18px;
+    min-width: 316px;
+    padding: 6px 10px;
     border-radius: 999px;
-    background-color: rgba(15, 28, 48, 0.56);
+    background-color: rgba(11, 25, 48, 0.56);
     border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+    transition: min-width 220ms ease, border-color 180ms ease;
+}
+
+.glass-pill.pin-mode {
+    min-width: 224px;
+    border-color: rgba(16, 185, 129, 0.42);
 }
 
 .gulf-password-input {
@@ -86,11 +127,19 @@
     color: #ffffff;
     font-size: 15px;
     min-height: 36px;
+    padding: 0 8px;
 }
 
 .gulf-password-input:focus-within {
     outline: none;
     box-shadow: none;
+}
+
+.gulf-password-input.pin-input,
+.gulf-password-input.pin-input text {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 6px;
 }
 
 .submit-btn {
@@ -100,8 +149,6 @@
     background-image: linear-gradient(135deg, #10b981, #059669);
     border: 1px solid rgba(212, 175, 55, 0.45);
     color: #ffffff;
-    font-size: 17px;
-    font-weight: 700;
     padding: 0;
     transition: background-image 180ms ease;
 }
@@ -116,6 +163,10 @@
     color: rgba(235, 242, 250, 0.78);
 }
 
+.status-label.hint-text {
+    color: rgba(212, 175, 55, 0.88);
+}
+
 .status-label.error-text {
     color: #fb7185;
 }
@@ -127,7 +178,7 @@
 .bottom-capsule {
     padding: 8px 14px;
     border-radius: 999px;
-    background-color: rgba(11, 23, 42, 0.52);
+    background-color: rgba(11, 25, 48, 0.52);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
 }
@@ -137,7 +188,7 @@
     font-weight: 600;
     letter-spacing: 0.8px;
     color: #d4af37;
-    padding: 0 10px 0 6px;
+    padding: 0 10px;
 }
 
 .action-btn {

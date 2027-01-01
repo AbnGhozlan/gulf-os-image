@@ -1,0 +1,118 @@
+#!/bin/bash
+set -euo pipefail
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+PIN_DIR="/var/lib/gulf-os/pins"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  sudo gulf-set-pin [username]           Set or update a 4-8 digit login PIN
+  sudo gulf-set-pin --remove [username]  Remove the login PIN
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+if [[ "${EUID}" -ne 0 ]]; then
+    echo "Error: Please run this command with sudo (e.g. sudo gulf-set-pin)." >&2
+    exit 1
+fi
+
+ACTION="set"
+TARGET_USER=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --remove)
+            ACTION="remove"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "Error: Unknown option '$1'." >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            if [[ -n "$TARGET_USER" ]]; then
+                echo "Error: Unexpected argument '$1'." >&2
+                usage >&2
+                exit 1
+            fi
+            TARGET_USER="$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$TARGET_USER" ]]; then
+    TARGET_USER="${SUDO_USER:-}"
+fi
+
+if [[ -z "$TARGET_USER" ]]; then
+    echo "Error: Could not determine target user. Specify a username: sudo gulf-set-pin <username>" >&2
+    exit 1
+fi
+
+if [[ "$TARGET_USER" == "." || "$TARGET_USER" == ".." || ! "$TARGET_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    echo "Error: Invalid username '${TARGET_USER}'." >&2
+    exit 1
+fi
+
+if ! id -u "$TARGET_USER" >/dev/null 2>&1; then
+    echo "Error: User '${TARGET_USER}' does not exist." >&2
+    exit 1
+fi
+
+HASH_FILE="${PIN_DIR}/${TARGET_USER}.hash"
+ENABLED_FILE="${PIN_DIR}/${TARGET_USER}.enabled"
+
+if [[ "$ACTION" == "remove" ]]; then
+    rm -f -- "$HASH_FILE" "$ENABLED_FILE"
+    echo "Login PIN removed for user '${TARGET_USER}'."
+    exit 0
+fi
+
+read -r -s -p "Enter new PIN (4-8 digits) for ${TARGET_USER}: " PIN1
+echo
+if [[ ! "$PIN1" =~ ^[0-9]{4,8}$ ]]; then
+    echo "Error: PIN must be 4 to 8 ASCII digits." >&2
+    exit 1
+fi
+
+read -r -s -p "Confirm new PIN: " PIN2
+echo
+if [[ "$PIN1" != "$PIN2" ]]; then
+    echo "Error: PINs do not match." >&2
+    exit 1
+fi
+
+install -d -m 0755 -o root -g root /var/lib/gulf-os "$PIN_DIR"
+
+HASH="$(printf '%s\n' "$PIN1" | openssl passwd -6 -stdin)"
+unset PIN1 PIN2
+
+umask 077
+TMP_HASH="$(mktemp "${PIN_DIR}/.${TARGET_USER}.hash.XXXXXX")"
+trap 'rm -f -- "${TMP_HASH:-}"' EXIT
+
+printf '%s\n' "$HASH" > "$TMP_HASH"
+chown root:root "$TMP_HASH"
+chmod 0600 "$TMP_HASH"
+mv -f -- "$TMP_HASH" "$HASH_FILE"
+trap - EXIT
+
+install -m 0644 -o root -g root /dev/null "$ENABLED_FILE"
+
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -F "$PIN_DIR" "$HASH_FILE" "$ENABLED_FILE" 2>/dev/null || true
+fi
+
+echo "Login PIN configured for user '${TARGET_USER}'."

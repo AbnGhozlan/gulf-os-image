@@ -4,7 +4,9 @@ RUN dnf install -y cargo rustc gtk4-devel pkgconf-pkg-config gcc && dnf clean al
 WORKDIR /build
 COPY greeter/Cargo.toml ./Cargo.toml
 COPY greeter/src ./src
-RUN CARGO_HOME=/tmp/cargo cargo build --release
+RUN CARGO_HOME=/tmp/cargo cargo build --release && \
+    mkdir -p /build/wallpapers && \
+    /build/target/release/gen-wallpaper /build/wallpapers
 
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
@@ -57,15 +59,21 @@ RUN set -eux && \
     systemctl enable getty@tty1.service spice-vdagentd.service
 
 
-# تثبيت greetd + cage + GTK4 ونسخ gulf-greeter
-RUN dnf install -y greetd cage gtk4 && \
-    dnf clean all
+# تثبيت greetd + cage + GTK4 + أيقونات Adwaita + OpenSSL ونسخ gulf-greeter وخلفيات الدخول ونظام PIN
+RUN dnf install -y greetd cage gtk4 adwaita-icon-theme openssl && \
+    dnf clean all && \
+    rm -rf /var/cache/dnf /var/cache/libdnf5
 
 COPY --from=greeter-builder /build/target/release/gulf-greeter /usr/bin/gulf-greeter
+COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
+COPY greeter/system/pam-greetd /etc/pam.d/greetd
+COPY greeter/system/gulf-pin-auth /usr/libexec/gulf-pin-auth
+COPY greeter/system/gulf-set-pin /usr/bin/gulf-set-pin
 
 # تفعيل شاشة الدخول على tty1 مع إبقاء tty2 كشبكة أمان (Ctrl+Alt+F2)
-RUN chmod 0755 /usr/bin/gulf-greeter && \
+RUN chmod 0755 /usr/bin/gulf-greeter /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
+    chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
     (systemctl disable getty@tty1.service || true) && \
     systemctl enable greetd.service getty@tty2.service && \
     systemctl set-default graphical.target

@@ -58,3 +58,17 @@ These rules apply to all AI agents and human contributors working across Gulf OS
 - Inter-process and CLI interactions MUST conform to [`ipc-contract.md`](./ipc-contract.md).
 - Visual tokens MUST conform to [`design-tokens.json`](./design-tokens.json).
 - Any breaking change to a spec file MUST be proposed in a branch, reviewed, and version-bumped before downstream implementations depend on it.
+
+---
+
+## 6. Build, Bootc & Greetd Guardrails
+
+All changes to the image build, greeter, and authentication stack MUST obey these verified rules:
+
+1. **Multi-stage `Containerfile`**: Both `FROM` lines MUST use the exact same Fedora bootc base image tag (Stage 1: `AS greeter-builder`, Stage 2: final OS image). NEVER delete the second `FROM`.
+2. **Cargo cache path in bootc**: `/root` is a symlink to `/var/roothome` during image builds; ALWAYS run Cargo with `CARGO_HOME=/tmp/cargo`.
+3. **Fedora `greetd` user**: Fedora's `greetd` package uses the system user `greetd` (NOT `greeter`). ALWAYS keep `user = "greetd"` in `/etc/greetd/config.toml`.
+4. **TTY2 rescue shell**: NEVER disable `getty@tty2.service`; ALWAYS keep it enabled alongside `greetd.service` and `graphical.target`.
+5. **PAM safety**: NEVER remove `pam_unix.so` as a `sufficient` auth method in `/etc/pam.d/greetd`; standard password login MUST always work as a fallback.
+6. **UI Identity**: Maintain the Deepin-inspired floating glass aesthetic (no opaque card containers, no guest mode), the Gulf OS palette (deep navy `#060d19`/`#0b1930`, emerald `#10b981`, gold `#d4af37`), and fonts `Montserrat` + `IBM Plex Sans Arabic`.
+
