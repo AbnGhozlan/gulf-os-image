@@ -1093,6 +1093,125 @@ popover.companion-popover > contents {
     box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
 }
 
+/* Entry Modes Editor Panel */
+
+.modes-card {
+    background-color: rgba(255, 255, 255, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 18px;
+    padding: 12px 14px;
+}
+
+.modes-list-col {
+    background: linear-gradient(160deg, rgba(16, 185, 129, 0.08), rgba(212, 175, 55, 0.08));
+    border: 1px solid rgba(255, 255, 255, 0.86);
+    border-radius: 14px;
+    padding: 8px;
+}
+
+.modes-list-scroll {
+    background: transparent;
+}
+
+.mode-list-btn {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(15, 35, 45, 0.08);
+    border-radius: 12px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #18262f;
+    box-shadow: none;
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mode-list-btn:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+    border-color: rgba(16, 185, 129, 0.42);
+}
+
+.mode-list-btn.active {
+    background-color: rgba(16, 185, 129, 0.20);
+    border-color: #10b981;
+    color: #0b1930;
+    font-weight: 700;
+}
+
+.modes-editor-col {
+    padding: 2px 2px;
+}
+
+.modes-icon-entry {
+    min-width: 44px;
+    font-size: 15px;
+    padding: 2px 6px;
+}
+
+.modes-emoji-chip {
+    background-color: rgba(255, 255, 255, 0.64);
+    border: 1px solid rgba(15, 35, 45, 0.10);
+    border-radius: 8px;
+    padding: 1px 5px;
+    min-width: 24px;
+    min-height: 22px;
+    font-size: 12px;
+    box-shadow: none;
+}
+
+.modes-emoji-chip:hover {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.48);
+}
+
+.modes-spin {
+    background-color: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(15, 35, 45, 0.14);
+    border-radius: 10px;
+    min-height: 26px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #0b1930;
+}
+
+.modes-save-btn {
+    background: linear-gradient(135deg, #10b981, #0f766e);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    border-radius: 999px;
+    padding: 5px 16px;
+    min-height: 28px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(16, 185, 129, 0.24);
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.modes-save-btn:hover {
+    background: linear-gradient(135deg, #34d399, #10b981);
+}
+
+.modes-delete-btn {
+    background-color: rgba(220, 38, 38, 0.08);
+    border: 1px solid rgba(220, 38, 38, 0.26);
+    border-radius: 999px;
+    padding: 5px 14px;
+    min-height: 28px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #b91c1c;
+    box-shadow: none;
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.modes-delete-btn:hover {
+    background-color: rgba(220, 38, 38, 0.18);
+    border-color: rgba(220, 38, 38, 0.48);
+}
+
+.modes-delete-btn:disabled {
+    opacity: 0.42;
+}
+
 /* ============================================================================
  * Overlay 5: OSD Pill (Volume / Brightness)
  * ============================================================================ */

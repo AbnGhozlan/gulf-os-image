@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+pub const GREETER_STATE_DIR: &str = "/var/lib/gulf-os/greeter-state";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiProvider {
@@ -248,9 +251,51 @@ pub fn chats_config_path() -> PathBuf {
     config_dir().join("chats.json")
 }
 
+pub fn modes_config_path() -> PathBuf {
+    config_dir().join("modes.json")
+}
+
+/// Best-effort sync of non-sensitive display state to `/var/lib/gulf-os/greeter-state/<filename>`
+/// (mode `0644`) so `gulf-greeter` can read it even after a full reboot. Errors are ignored gracefully.
+pub fn sync_greeter_state_json(filename: &str, json: &str) {
+    let dir = Path::new(GREETER_STATE_DIR);
+    if !dir.exists() && fs::create_dir_all(dir).is_err() {
+        return;
+    }
+
+    let target = dir.join(filename);
+    let tmp = dir.join(format!(".{}.{}.tmp", filename, std::process::id()));
+
+    if fs::write(&tmp, json).is_ok() {
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
+        if fs::rename(&tmp, &target).is_ok() {
+            return;
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+
+    if fs::write(&target, json).is_ok() {
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o644));
+    }
+}
+
+/// Syncs non-sensitive companion display fields (appearance, name, education — no API keys).
+pub fn sync_greeter_companion(cfg: &CompanionConfig) {
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        sync_greeter_state_json("companion.json", &format!("{}\n", json));
+    }
+}
+
+/// Syncs privacy-safe metadata (`{"pending_tasks": <count>}` — count ONLY, never task text).
+pub fn sync_greeter_meta(pending_tasks: usize) {
+    let payload = format!("{{\"pending_tasks\": {}}}\n", pending_tasks);
+    sync_greeter_state_json("meta.json", &payload);
+}
+
 pub fn ensure_default_configs() {
     let _ = load_ai_config();
-    let _ = load_companion_config();
+    let comp = load_companion_config();
+    sync_greeter_companion(&comp);
 }
 
 pub fn load_ai_config() -> AiConfig {
@@ -297,7 +342,9 @@ pub fn save_companion_config(cfg: &CompanionConfig) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(&path, format!("{}\n", json));
+        let content = format!("{}\n", json);
+        let _ = fs::write(&path, &content);
+        sync_greeter_state_json("companion.json", &content);
     }
 }
 

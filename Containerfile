@@ -120,6 +120,8 @@ COPY greeter/system/gulf-set-pin /usr/bin/gulf-set-pin
 RUN set -eux && \
     sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="Gulf OS 0.1 (Atomic)"/' /usr/lib/os-release && \
     grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
+    mkdir -p /var/lib/gulf-os/greeter-state && \
+    chmod 1777 /var/lib/gulf-os/greeter-state && \
     chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
     chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
     systemctl mask kmsconvt@.service && \

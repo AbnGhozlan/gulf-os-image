@@ -3,14 +3,15 @@ use crate::chat_history::{self, ChatMessage, ChatStore, ChatThread};
 use crate::companion::{self, CompanionMood, CompanionState};
 use crate::config::{self, AiConfig, AiProvider, CompanionConfig};
 use crate::ipc::OsdKind;
+use crate::modes::{self, EntryMode};
 use crate::niri;
 use crate::overlays::{CardAnchor, OverlayHost};
 use crate::sysinfo;
 use gtk::prelude::*;
 use gtk::{
     glib, pango, Align, Application, Box as GtkBox, Button, CheckButton, DrawingArea, Entry, Label,
-    Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, Stack,
-    StackTransitionType,
+    Orientation, PolicyType, Revealer, RevealerTransitionType, Scale, ScrolledWindow, SpinButton,
+    Stack, StackTransitionType,
 };
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
@@ -53,6 +54,7 @@ pub struct AiBarOverlay {
     stack: Stack,
     tab_chat_btn: Button,
     tab_chats_btn: Button,
+    tab_modes_btn: Button,
     tab_studio_btn: Button,
     header_badge: Label,
     entry: Entry,
@@ -76,6 +78,7 @@ pub struct AiBarOverlay {
     ai_config: Rc<RefCell<AiConfig>>,
     companion: CompanionState,
     studio: StudioControls,
+    modes_reload: Rc<dyn Fn()>,
     on_osd: Rc<dyn Fn(OsdKind)>,
     on_language_switched: Rc<dyn Fn()>,
 }
@@ -121,7 +124,7 @@ impl AiBarOverlay {
         card.set_width_request(580);
 
         // ====================================================================
-        // Top Header: Segmented Tab Bar (Chat | Chats | Studio) + Badge + New
+        // Top Header: Segmented Tab Bar (Chat | Chats | Modes | Studio) + Badge + New
         // ====================================================================
         let header_row = GtkBox::new(Orientation::Horizontal, 8);
         header_row.set_valign(Align::Center);
@@ -137,11 +140,15 @@ impl AiBarOverlay {
         let tab_chats_btn = Button::with_label("Chats");
         tab_chats_btn.add_css_class("ai-tab-btn");
 
+        let tab_modes_btn = Button::with_label("Modes");
+        tab_modes_btn.add_css_class("ai-tab-btn");
+
         let tab_studio_btn = Button::with_label("Studio");
         tab_studio_btn.add_css_class("ai-tab-btn");
 
         tab_bar.append(&tab_chat_btn);
         tab_bar.append(&tab_chats_btn);
+        tab_bar.append(&tab_modes_btn);
         tab_bar.append(&tab_studio_btn);
 
         let header_badge = Label::new(None);
@@ -320,11 +327,15 @@ impl AiBarOverlay {
         chats_page.append(&chats_header);
         chats_page.append(&chats_scroll);
 
-        // --- Page 3: Companion Studio ---
+        // --- Page 3: Customizable Entry Modes ---
+        let (modes_panel, modes_reload) = build_modes_editor();
+
+        // --- Page 4: Companion Studio ---
         let studio = build_companion_studio(companion.clone());
 
         stack.add_named(&chat_page, Some("chat"));
         stack.add_named(&chats_page, Some("chats"));
+        stack.add_named(&modes_panel, Some("modes"));
         stack.add_named(&studio.panel, Some("studio"));
         stack.set_visible_child_name("chat");
 
@@ -344,6 +355,7 @@ impl AiBarOverlay {
             stack: stack.clone(),
             tab_chat_btn: tab_chat_btn.clone(),
             tab_chats_btn: tab_chats_btn.clone(),
+            tab_modes_btn: tab_modes_btn.clone(),
             tab_studio_btn: tab_studio_btn.clone(),
             header_badge,
             entry: entry.clone(),
@@ -367,6 +379,7 @@ impl AiBarOverlay {
             ai_config,
             companion: companion.clone(),
             studio: studio.clone(),
+            modes_reload,
             on_osd,
             on_language_switched,
         };
@@ -413,6 +426,10 @@ impl AiBarOverlay {
         {
             let ov = overlay.clone();
             tab_chats_btn.connect_clicked(move |_| ov.switch_tab("chats"));
+        }
+        {
+            let ov = overlay.clone();
+            tab_modes_btn.connect_clicked(move |_| ov.switch_tab("modes"));
         }
         {
             let ov = overlay.clone();
@@ -579,16 +596,38 @@ impl AiBarOverlay {
         });
     }
 
+    /// Schedules a lightweight GLib focus timer without immediately overwriting a welcome bubble.
+    pub fn start_focus_timer_quiet(&self, minutes: u32, label: Option<String>) {
+        let mins = minutes.clamp(1, 720);
+        let label_clean = label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+
+        let comp_c = self.companion.clone();
+        glib::timeout_add_seconds_local_once(mins * 60, move || {
+            let done_msg = match &label_clean {
+                Some(lbl) => format!("⏰ Time's up: {}!", lbl),
+                None => format!("⏰ {}m focus timer finished!", mins),
+            };
+            comp_c.say_with_mood(&done_msg, CompanionMood::Happy);
+            sysinfo::send_notification("Gulf OS Focus Timer", &done_msg);
+        });
+    }
+
     fn switch_tab(&self, tab: &str) {
         self.stack.set_visible_child_name(tab);
         set_css_flag(&self.tab_chat_btn, "active", tab == "chat");
         set_css_flag(&self.tab_chats_btn, "active", tab == "chats");
+        set_css_flag(&self.tab_modes_btn, "active", tab == "modes");
         set_css_flag(&self.tab_studio_btn, "active", tab == "studio");
 
         match tab {
             "chats" => {
                 *self.chat_store.borrow_mut() = chat_history::load_chats();
                 self.render_chats_list();
+            }
+            "modes" => {
+                (self.modes_reload)();
             }
             "studio" => {
                 self.companion.reload_force();
@@ -1732,4 +1771,474 @@ fn add_option_row<G, S>(
 
     row.append(&btn_box);
     container.append(&row);
+}
+
+const MODE_EMOJI_PRESETS: &[&str] = &["🌊", "💼", "🌙", "🎮", "📚", "🎨", "⚡", "✨"];
+
+fn build_modes_editor() -> (GtkBox, Rc<dyn Fn()>) {
+    let panel = GtkBox::new(Orientation::Horizontal, 12);
+    panel.add_css_class("modes-card");
+
+    let modes_data = Rc::new(RefCell::new(modes::load_or_seed_modes()));
+    let selected_idx = Rc::new(Cell::new(0usize));
+    let syncing = Rc::new(Cell::new(false));
+
+    // Left column: Mode list + "+ New Mode" button
+    let left_col = GtkBox::new(Orientation::Vertical, 6);
+    left_col.add_css_class("modes-list-col");
+    left_col.set_width_request(168);
+
+    let list_header = GtkBox::new(Orientation::Horizontal, 6);
+    list_header.set_valign(Align::Center);
+
+    let list_title = Label::new(Some("Entry Modes"));
+    list_title.add_css_class("studio-preview-name");
+    list_title.set_halign(Align::Start);
+    list_title.set_hexpand(true);
+
+    let new_mode_btn = Button::with_label("+ New Mode");
+    new_mode_btn.add_css_class("ai-new-chat-btn");
+    new_mode_btn.set_tooltip_text(Some("Create a new pre-login Entry Mode"));
+
+    list_header.append(&list_title);
+
+    let list_box = GtkBox::new(Orientation::Vertical, 4);
+    let list_scroll = ScrolledWindow::new();
+    list_scroll.add_css_class("modes-list-scroll");
+    list_scroll.set_hscrollbar_policy(PolicyType::Never);
+    list_scroll.set_vscrollbar_policy(PolicyType::Automatic);
+    list_scroll.set_min_content_height(215);
+    list_scroll.set_max_content_height(250);
+    list_scroll.set_vexpand(true);
+    list_scroll.set_child(Some(&list_box));
+
+    left_col.append(&list_header);
+    left_col.append(&list_scroll);
+    left_col.append(&new_mode_btn);
+
+    // Right column: Mode Editor form
+    let right_col = GtkBox::new(Orientation::Vertical, 8);
+    right_col.add_css_class("modes-editor-col");
+    right_col.set_hexpand(true);
+
+    // Row 1: Icon + Name
+    let id_row = GtkBox::new(Orientation::Horizontal, 6);
+    id_row.set_valign(Align::Center);
+
+    let icon_lbl = make_studio_label("Icon");
+    let icon_entry = Entry::new();
+    icon_entry.add_css_class("studio-name-entry");
+    icon_entry.add_css_class("modes-icon-entry");
+    icon_entry.set_width_chars(3);
+    icon_entry.set_max_width_chars(4);
+    icon_entry.set_alignment(0.5);
+    icon_entry.set_placeholder_text(Some("🌊"));
+
+    let name_entry = Entry::new();
+    name_entry.add_css_class("studio-name-entry");
+    name_entry.set_hexpand(true);
+    name_entry.set_placeholder_text(Some("Mode name (e.g. Work Mode)"));
+
+    id_row.append(&icon_lbl);
+    id_row.append(&icon_entry);
+    id_row.append(&name_entry);
+
+    // Quick emoji presets row
+    let emoji_row = GtkBox::new(Orientation::Horizontal, 4);
+    emoji_row.set_valign(Align::Center);
+    let emoji_spacer = make_studio_label("");
+    emoji_row.append(&emoji_spacer);
+    for &emoji in MODE_EMOJI_PRESETS {
+        let eb = Button::with_label(emoji);
+        eb.add_css_class("modes-emoji-chip");
+        let ie = icon_entry.clone();
+        eb.connect_clicked(move |_| {
+            ie.set_text(emoji);
+        });
+        emoji_row.append(&eb);
+    }
+
+    // Row 2: Startup Apps (comma-separated)
+    let apps_row = GtkBox::new(Orientation::Horizontal, 6);
+    apps_row.set_valign(Align::Center);
+    let apps_lbl = make_studio_label("Apps");
+    let apps_entry = Entry::new();
+    apps_entry.add_css_class("studio-name-entry");
+    apps_entry.set_hexpand(true);
+    apps_entry.set_placeholder_text(Some("brave-browser, foot"));
+    apps_entry.set_tooltip_text(Some("Comma-separated commands to launch on login"));
+    apps_row.append(&apps_lbl);
+    apps_row.append(&apps_entry);
+
+    // Row 3: Do Not Disturb toggle
+    let dnd_row = GtkBox::new(Orientation::Horizontal, 6);
+    dnd_row.set_valign(Align::Center);
+    let dnd_lbl = make_studio_label("DND");
+    let dnd_check = CheckButton::with_label("Enable Do Not Disturb (mako)");
+    dnd_check.add_css_class("studio-visible-check");
+    dnd_row.append(&dnd_lbl);
+    dnd_row.append(&dnd_check);
+
+    // Row 4: Brightness slider (optional)
+    let bright_row = GtkBox::new(Orientation::Horizontal, 6);
+    bright_row.set_valign(Align::Center);
+    let bright_check = CheckButton::with_label("Bright");
+    bright_check.add_css_class("studio-visible-check");
+    bright_check.set_tooltip_text(Some("Optional: set screen brightness on login"));
+
+    let bright_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 5.0);
+    bright_scale.add_css_class("qs-scale");
+    bright_scale.set_draw_value(false);
+    bright_scale.set_hexpand(true);
+    bright_scale.set_value(85.0);
+
+    let bright_val_lbl = Label::new(Some("Off"));
+    bright_val_lbl.add_css_class("qs-value-label");
+    bright_val_lbl.set_width_chars(4);
+    bright_val_lbl.set_xalign(1.0);
+
+    bright_row.append(&bright_check);
+    bright_row.append(&bright_scale);
+    bright_row.append(&bright_val_lbl);
+
+    // Row 5: Focus Timer minutes (0 = off)
+    let timer_row = GtkBox::new(Orientation::Horizontal, 6);
+    timer_row.set_valign(Align::Center);
+    let timer_lbl = make_studio_label("Focus");
+    let timer_spin = SpinButton::with_range(0.0, 180.0, 5.0);
+    timer_spin.add_css_class("modes-spin");
+    timer_spin.set_numeric(true);
+    timer_spin.set_digits(0);
+    let timer_hint = Label::new(Some("min (0 = off)"));
+    timer_hint.add_css_class("ai-history-sub");
+    timer_row.append(&timer_lbl);
+    timer_row.append(&timer_spin);
+    timer_row.append(&timer_hint);
+
+    // Row 6: Delete + Save Mode buttons
+    let action_row = GtkBox::new(Orientation::Horizontal, 8);
+    action_row.set_halign(Align::End);
+    action_row.set_valign(Align::End);
+    action_row.set_vexpand(true);
+
+    let delete_btn = Button::with_label("Delete");
+    delete_btn.add_css_class("modes-delete-btn");
+    delete_btn.set_tooltip_text(Some("Delete selected mode"));
+
+    let save_btn = Button::with_label("Save Mode");
+    save_btn.add_css_class("modes-save-btn");
+    save_btn.set_tooltip_text(Some("Save to modes.json and sync to login screen"));
+
+    action_row.append(&delete_btn);
+    action_row.append(&save_btn);
+
+    right_col.append(&id_row);
+    right_col.append(&emoji_row);
+    right_col.append(&apps_row);
+    right_col.append(&dnd_row);
+    right_col.append(&bright_row);
+    right_col.append(&timer_row);
+    right_col.append(&action_row);
+
+    panel.append(&left_col);
+    panel.append(&right_col);
+
+    // Populate editor fields from currently selected mode
+    let populate_editor: Rc<dyn Fn()> = {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let sync_c = syncing.clone();
+        let icon_e = icon_entry.clone();
+        let name_e = name_entry.clone();
+        let apps_e = apps_entry.clone();
+        let dnd_chk = dnd_check.clone();
+        let br_chk = bright_check.clone();
+        let br_scale = bright_scale.clone();
+        let br_lbl = bright_val_lbl.clone();
+        let tm_spin = timer_spin.clone();
+        let del_btn = delete_btn.clone();
+
+        Rc::new(move || {
+            let (mode_opt, total) = {
+                let list = modes_c.borrow();
+                let len = list.len();
+                let idx = idx_c.get().min(len.saturating_sub(1));
+                idx_c.set(idx);
+                (list.get(idx).cloned(), len)
+            };
+
+            let Some(mode) = mode_opt else {
+                return;
+            };
+
+            sync_c.set(true);
+            icon_e.set_text(&mode.icon);
+            name_e.set_text(&mode.name);
+            apps_e.set_text(&mode.apps.join(", "));
+            dnd_chk.set_active(mode.dnd);
+
+            if let Some(b) = mode.brightness {
+                br_chk.set_active(true);
+                br_scale.set_sensitive(true);
+                br_scale.set_value(b.clamp(10, 100) as f64);
+                br_lbl.set_text(&format!("{}%", b.clamp(10, 100)));
+            } else {
+                br_chk.set_active(false);
+                br_scale.set_sensitive(false);
+                br_lbl.set_text("Off");
+            }
+
+            tm_spin.set_value(mode.focus_timer_mins as f64);
+            del_btn.set_sensitive(total > 1);
+            sync_c.set(false);
+        })
+    };
+
+    // Brightness toggle + slider live label updates
+    {
+        let sync_c = syncing.clone();
+        let br_scale = bright_scale.clone();
+        let br_lbl = bright_val_lbl.clone();
+        bright_check.connect_toggled(move |chk| {
+            if sync_c.get() {
+                return;
+            }
+            let enabled = chk.is_active();
+            br_scale.set_sensitive(enabled);
+            if enabled {
+                let val = br_scale.value().round().clamp(10.0, 100.0) as u32;
+                br_lbl.set_text(&format!("{}%", val));
+            } else {
+                br_lbl.set_text("Off");
+            }
+        });
+    }
+    {
+        let sync_c = syncing.clone();
+        let br_chk = bright_check.clone();
+        let br_lbl = bright_val_lbl.clone();
+        bright_scale.connect_value_changed(move |scale| {
+            if sync_c.get() || !br_chk.is_active() {
+                return;
+            }
+            let val = scale.value().round().clamp(10.0, 100.0) as u32;
+            br_lbl.set_text(&format!("{}%", val));
+        });
+    }
+
+    // Render left-hand modes list (using a Rc<RefCell<Option<Rc<dyn Fn()>>>> to allow self-refresh)
+    let render_list_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let render_list: Rc<dyn Fn()> = {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let lb = list_box.clone();
+        let pop = populate_editor.clone();
+        let slot_c = render_list_slot.clone();
+
+        Rc::new(move || {
+            while let Some(child) = lb.first_child() {
+                lb.remove(&child);
+            }
+
+            let items: Vec<(usize, String, String)> = {
+                let list = modes_c.borrow();
+                list.iter()
+                    .enumerate()
+                    .map(|(i, m)| (i, m.icon.clone(), m.name.clone()))
+                    .collect()
+            };
+            let active_idx = idx_c.get().min(items.len().saturating_sub(1));
+
+            for (i, icon, name) in items {
+                let row = GtkBox::new(Orientation::Horizontal, 6);
+                row.set_valign(Align::Center);
+
+                let ic_lbl = Label::new(Some(if icon.trim().is_empty() {
+                    "🌊"
+                } else {
+                    icon.trim()
+                }));
+                let nm_lbl = Label::new(Some(&name));
+                nm_lbl.set_halign(Align::Start);
+                nm_lbl.set_xalign(0.0);
+                nm_lbl.set_hexpand(true);
+                nm_lbl.set_ellipsize(pango::EllipsizeMode::End);
+
+                row.append(&ic_lbl);
+                row.append(&nm_lbl);
+
+                let btn = Button::new();
+                btn.add_css_class("mode-list-btn");
+                if i == active_idx {
+                    btn.add_css_class("active");
+                }
+                btn.set_child(Some(&row));
+
+                let idx_inner = idx_c.clone();
+                let pop_inner = pop.clone();
+                let slot_inner = slot_c.clone();
+                btn.connect_clicked(move |_| {
+                    idx_inner.set(i);
+                    pop_inner();
+                    if let Some(ref refresh) = *slot_inner.borrow() {
+                        refresh();
+                    }
+                });
+
+                lb.append(&btn);
+            }
+        })
+    };
+    *render_list_slot.borrow_mut() = Some(render_list.clone());
+
+    // "+ New Mode" button
+    {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let render_c = render_list.clone();
+        let pop_c = populate_editor.clone();
+        let name_e = name_entry.clone();
+        new_mode_btn.connect_clicked(move |_| {
+            let snapshot = {
+                let mut list = modes_c.borrow_mut();
+                let id = modes::slugify_mode_id("Custom Mode", &list, None);
+                list.push(EntryMode {
+                    id,
+                    name: "Custom Mode".to_string(),
+                    icon: "✨".to_string(),
+                    apps: Vec::new(),
+                    dnd: false,
+                    brightness: None,
+                    focus_timer_mins: 0,
+                });
+                idx_c.set(list.len() - 1);
+                list.clone()
+            };
+            modes::save_modes(&snapshot);
+            render_c();
+            pop_c();
+            name_e.grab_focus();
+            name_e.select_region(0, -1);
+        });
+    }
+
+    // "Save Mode" button
+    {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let icon_e = icon_entry.clone();
+        let name_e = name_entry.clone();
+        let apps_e = apps_entry.clone();
+        let dnd_chk = dnd_check.clone();
+        let br_chk = bright_check.clone();
+        let br_scale = bright_scale.clone();
+        let tm_spin = timer_spin.clone();
+        let render_c = render_list.clone();
+        let pop_c = populate_editor.clone();
+        save_btn.connect_clicked(move |btn| {
+            let raw_name = name_e.text().trim().to_string();
+            let name = if raw_name.is_empty() {
+                "Unnamed Mode".to_string()
+            } else {
+                raw_name
+            };
+            let raw_icon = icon_e.text().trim().to_string();
+            let icon = if raw_icon.is_empty() {
+                "🌊".to_string()
+            } else {
+                raw_icon
+            };
+            let apps: Vec<String> = apps_e
+                .text()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let dnd = dnd_chk.is_active();
+            let brightness = if br_chk.is_active() {
+                Some(br_scale.value().round().clamp(10.0, 100.0) as u8)
+            } else {
+                None
+            };
+            let focus_timer_mins = tm_spin.value().round().clamp(0.0, 180.0) as u32;
+
+            let snapshot = {
+                let mut list = modes_c.borrow_mut();
+                let idx = idx_c.get();
+                if idx < list.len() {
+                    let cur_id = list[idx].id.clone();
+                    let next_id = if cur_id.is_empty() || cur_id.starts_with("custom-mode") {
+                        modes::slugify_mode_id(&name, &list, Some(idx))
+                    } else {
+                        cur_id
+                    };
+                    list[idx] = EntryMode {
+                        id: next_id,
+                        name,
+                        icon,
+                        apps,
+                        dnd,
+                        brightness,
+                        focus_timer_mins,
+                    };
+                }
+                list.clone()
+            };
+
+            modes::save_modes(&snapshot);
+            render_c();
+            pop_c();
+
+            btn.set_label("Saved ✓");
+            let btn_c = btn.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1400), move || {
+                btn_c.set_label("Save Mode");
+            });
+        });
+    }
+
+    // "Delete" button
+    {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let render_c = render_list.clone();
+        let pop_c = populate_editor.clone();
+        delete_btn.connect_clicked(move |_| {
+            let snapshot = {
+                let mut list = modes_c.borrow_mut();
+                if list.len() <= 1 {
+                    return;
+                }
+                let idx = idx_c.get().min(list.len() - 1);
+                list.remove(idx);
+                if idx >= list.len() {
+                    idx_c.set(list.len().saturating_sub(1));
+                }
+                list.clone()
+            };
+            modes::save_modes(&snapshot);
+            render_c();
+            pop_c();
+        });
+    }
+
+    render_list();
+    populate_editor();
+
+    let reload_fn: Rc<dyn Fn()> = {
+        let modes_c = modes_data.clone();
+        let idx_c = selected_idx.clone();
+        let render_c = render_list.clone();
+        let pop_c = populate_editor.clone();
+        Rc::new(move || {
+            let fresh = modes::load_or_seed_modes();
+            let clamped = idx_c.get().min(fresh.len().saturating_sub(1));
+            idx_c.set(clamped);
+            *modes_c.borrow_mut() = fresh;
+            render_c();
+            pop_c();
+        })
+    };
+
+    (panel, reload_fn)
 }

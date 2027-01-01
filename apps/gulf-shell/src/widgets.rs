@@ -1,4 +1,5 @@
 use crate::companion::{CompanionMood, CompanionState};
+use crate::config;
 use crate::sysinfo::{self, CpuSample};
 use gtk::cairo::LineCap;
 use gtk::prelude::*;
@@ -58,7 +59,18 @@ struct TaskItem {
     checked: bool,
 }
 
-pub fn build_desktop_widgets(app: &Application, companion: CompanionState) {
+#[derive(Clone)]
+pub struct TasksWidgetHandle {
+    reload_fn: Rc<dyn Fn()>,
+}
+
+impl TasksWidgetHandle {
+    pub fn reload(&self) {
+        (self.reload_fn)();
+    }
+}
+
+pub fn build_desktop_widgets(app: &Application, companion: CompanionState) -> TasksWidgetHandle {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Gulf OS Widgets")
@@ -82,7 +94,7 @@ pub fn build_desktop_widgets(app: &Application, companion: CompanionState) {
     let clock_card = build_clock_card();
     let weather_card = build_weather_card();
     let stats_card = build_stats_card(companion.clone());
-    let tasks_card = build_tasks_card(companion);
+    let (tasks_card, tasks_handle) = build_tasks_card(companion);
 
     stack.append(&clock_card);
     stack.append(&weather_card);
@@ -91,6 +103,8 @@ pub fn build_desktop_widgets(app: &Application, companion: CompanionState) {
 
     window.set_child(Some(&stack));
     window.present();
+
+    tasks_handle
 }
 
 // ============================================================================
@@ -431,16 +445,40 @@ fn save_tasks(tasks: &[TaskItem]) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(tasks) {
-        let _ = fs::write(&path, json);
+        let _ = fs::write(&path, format!("{}\n", json));
     }
+    let pending = tasks.iter().filter(|t| !t.checked).count();
+    config::sync_greeter_meta(pending);
 }
 
-fn build_tasks_card(companion: CompanionState) -> GtkBox {
+/// Appends quick notes captured from `gulf-greeter` as new unchecked tasks in `tasks.json`.
+pub fn append_quick_notes(lines: &[String]) -> usize {
+    let mut tasks = load_or_seed_tasks();
+    let mut added = 0usize;
+    for line in lines {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            tasks.push(TaskItem {
+                title: trimmed.to_string(),
+                checked: false,
+            });
+            added += 1;
+        }
+    }
+    if added > 0 {
+        save_tasks(&tasks);
+    }
+    added
+}
+
+fn build_tasks_card(companion: CompanionState) -> (GtkBox, TasksWidgetHandle) {
     let card = GtkBox::new(Orientation::Vertical, 8);
     card.add_css_class("widget-card");
     card.add_css_class("widget-tasks-card");
 
-    let tasks = Rc::new(RefCell::new(load_or_seed_tasks()));
+    let initial_tasks = load_or_seed_tasks();
+    config::sync_greeter_meta(initial_tasks.iter().filter(|t| !t.checked).count());
+    let tasks = Rc::new(RefCell::new(initial_tasks));
 
     let header_row = GtkBox::new(Orientation::Horizontal, 6);
     let title = Label::new(Some("Tasks"));
@@ -456,6 +494,9 @@ fn build_tasks_card(companion: CompanionState) -> GtkBox {
     header_row.append(&count_label);
     card.append(&header_row);
 
+    let list_box = GtkBox::new(Orientation::Vertical, 6);
+    card.append(&list_box);
+
     let update_count = {
         let tasks_c = tasks.clone();
         let cnt_lbl = count_label.clone();
@@ -465,60 +506,80 @@ fn build_tasks_card(companion: CompanionState) -> GtkBox {
             cnt_lbl.set_text(&format!("{}/{}", done, list.len()));
         })
     };
-    update_count();
 
-    let list_box = GtkBox::new(Orientation::Vertical, 6);
-    let initial_len = tasks.borrow().len();
-
-    for idx in 0..initial_len {
-        let (title_text, is_checked) = {
-            let list = tasks.borrow();
-            (list[idx].title.clone(), list[idx].checked)
-        };
-
-        let check = CheckButton::with_label(&title_text);
-        check.add_css_class("widget-task-check");
-        check.set_active(is_checked);
-        if is_checked {
-            check.add_css_class("task-done");
-        }
-
+    let render_list = {
         let tasks_c = tasks.clone();
+        let list_box_c = list_box.clone();
         let update_cnt_c = update_count.clone();
         let comp_c = companion.clone();
-        check.connect_toggled(move |btn| {
-            let active = btn.is_active();
-            if active {
-                btn.add_css_class("task-done");
-            } else {
-                btn.remove_css_class("task-done");
+        Rc::new(move || {
+            while let Some(child) = list_box_c.first_child() {
+                list_box_c.remove(&child);
             }
-            let remaining = {
-                let mut list = tasks_c.borrow_mut();
-                if let Some(item) = list.get_mut(idx) {
-                    item.checked = active;
-                }
-                save_tasks(&list);
-                list.iter().filter(|t| !t.checked).count()
-            };
-            update_cnt_c();
 
-            if active {
-                let leveled_up = comp_c.award_xp(10).is_some();
-                if !leveled_up {
-                    let msg = if remaining == 0 {
-                        "All tasks done! 🎉".to_string()
+            let snapshot = tasks_c.borrow().clone();
+            for (idx, item) in snapshot.into_iter().enumerate() {
+                let check = CheckButton::with_label(&item.title);
+                check.add_css_class("widget-task-check");
+                check.set_active(item.checked);
+                if item.checked {
+                    check.add_css_class("task-done");
+                }
+
+                let tasks_inner = tasks_c.clone();
+                let update_cnt_inner = update_cnt_c.clone();
+                let comp_inner = comp_c.clone();
+                check.connect_toggled(move |btn| {
+                    let active = btn.is_active();
+                    if active {
+                        btn.add_css_class("task-done");
                     } else {
-                        format!("Nice! {} left", remaining)
+                        btn.remove_css_class("task-done");
+                    }
+                    let remaining = {
+                        let mut list = tasks_inner.borrow_mut();
+                        if let Some(t) = list.get_mut(idx) {
+                            t.checked = active;
+                        }
+                        save_tasks(&list);
+                        list.iter().filter(|t| !t.checked).count()
                     };
-                    comp_c.say_with_mood(&msg, CompanionMood::Happy);
-                }
+                    update_cnt_inner();
+
+                    if active {
+                        let leveled_up = comp_inner.award_xp(10).is_some();
+                        if !leveled_up {
+                            let msg = if remaining == 0 {
+                                "All tasks done! 🎉".to_string()
+                            } else {
+                                format!("Nice! {} left", remaining)
+                            };
+                            comp_inner.say_with_mood(&msg, CompanionMood::Happy);
+                        }
+                    }
+                });
+
+                list_box_c.append(&check);
             }
-        });
 
-        list_box.append(&check);
-    }
+            update_cnt_c();
+        })
+    };
 
-    card.append(&list_box);
-    card
+    render_list();
+
+    let handle = TasksWidgetHandle {
+        reload_fn: {
+            let tasks_c = tasks.clone();
+            let render_c = render_list.clone();
+            Rc::new(move || {
+                let fresh = load_or_seed_tasks();
+                config::sync_greeter_meta(fresh.iter().filter(|t| !t.checked).count());
+                *tasks_c.borrow_mut() = fresh;
+                render_c();
+            })
+        },
+    };
+
+    (card, handle)
 }

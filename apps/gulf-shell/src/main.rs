@@ -8,6 +8,7 @@ mod desktop_entries;
 mod follow_along;
 mod ipc;
 mod launcher;
+mod modes;
 mod niri;
 mod osd;
 mod overlays;
@@ -19,7 +20,7 @@ mod widgets;
 
 use ai_bar::AiBarOverlay;
 use ai_engine::FollowAlongAction;
-use companion::CompanionState;
+use companion::{CompanionMood, CompanionState};
 use companion_bubble::CompanionBubble;
 use desktop_entries::scan_desktop_entries;
 use follow_along::FollowAlongPill;
@@ -263,6 +264,7 @@ fn load_css() {
 fn build_shell(app: &Application) {
     load_css();
     config::ensure_default_configs();
+    let _ = modes::load_or_seed_modes();
     // Read and cache MemTotal once at startup
     let _ = sysinfo::total_ram_gb();
 
@@ -366,7 +368,7 @@ fn build_shell(app: &Application) {
         )
     };
 
-    widgets::build_desktop_widgets(app, companion_state);
+    let tasks_widget = widgets::build_desktop_widgets(app, companion_state.clone());
 
     let controller = Rc::new(ShellController {
         app: app.clone(),
@@ -374,7 +376,7 @@ fn build_shell(app: &Application) {
         launcher,
         quicksettings,
         shortcuts,
-        ai_bar,
+        ai_bar: ai_bar.clone(),
         osd,
         follow_pill,
         _companion_bubble: companion_bubble,
@@ -382,6 +384,56 @@ fn build_shell(app: &Application) {
     });
 
     *controller_slot.borrow_mut() = Some(controller.clone());
+
+    // Post-login consumption of greeter Entry Mode & Quick Notes (after ~1.5s so Niri is ready)
+    {
+        let comp_boot = companion_state.clone();
+        let ai_boot = ai_bar.clone();
+        let tasks_boot = tasks_widget.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            let mut showed_mode_bubble = false;
+
+            if let Some(raw_mode_id) = modes::consume_temp_file(modes::ENTRY_MODE_TMP_PATH) {
+                let mode_id = raw_mode_id.trim();
+                let all_modes = modes::load_or_seed_modes();
+                if let Some(selected) = all_modes
+                    .iter()
+                    .find(|m| m.id.eq_ignore_ascii_case(mode_id))
+                    .or_else(|| all_modes.first())
+                {
+                    modes::apply_entry_mode(selected, &comp_boot, &ai_boot);
+                    showed_mode_bubble = true;
+                }
+            }
+
+            if let Some(raw_notes) = modes::consume_temp_file(modes::QUICK_NOTE_TMP_PATH) {
+                let lines: Vec<String> = raw_notes
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !lines.is_empty() {
+                    let added = widgets::append_quick_notes(&lines);
+                    tasks_boot.reload();
+                    if added > 0 {
+                        let msg = if added == 1 {
+                            "✎ Added 1 quick note to Tasks".to_string()
+                        } else {
+                            format!("✎ Added {} quick notes to Tasks", added)
+                        };
+                        if showed_mode_bubble {
+                            let comp_delayed = comp_boot.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(2900), move || {
+                                comp_delayed.say_with_mood(&msg, CompanionMood::Happy);
+                            });
+                        } else {
+                            comp_boot.say_with_mood(&msg, CompanionMood::Happy);
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // Register thread-local dispatchers invoked safely on the GTK main loop
     COMMAND_DISPATCHER.with(|slot| {
