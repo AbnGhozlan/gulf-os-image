@@ -1,0 +1,181 @@
+/* Gulf OS Frosted-Glass Top Bar Stylesheet (GTK3 CSS for Waybar)
+ * Palette matched to foot.ini, niri/config.kdl, and gulf-greeter:
+ * - Deep navy glass: #060d19 / #08111f / #0b1930
+ * - Foreground:      #f4f7fb / #e2e8f0
+ * - Emerald accent:  #10b981 / #34d399
+ * - Gold accent:     #d4af37 / #f3d06b
+ * - Alert red:       #f87171
+ */
+
+* {
+    border: none;
+    border-radius: 0;
+    font-family: "Montserrat", "IBM Plex Sans Arabic", "Noto Sans", "Noto Sans Arabic", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    min-height: 0;
+}
+
+window#waybar {
+    background-color: rgba(8, 17, 31, 0.78);
+    color: #f4f7fb;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+}
+
+tooltip {
+    background-color: rgba(8, 17, 31, 0.94);
+    color: #f4f7fb;
+    border: 1px solid rgba(16, 185, 129, 0.48);
+    border-radius: 10px;
+}
+
+tooltip label {
+    color: #f4f7fb;
+    padding: 4px 8px;
+}
+
+/* Module groups */
+.modules-left {
+    margin-left: 6px;
+}
+
+.modules-right {
+    margin-right: 6px;
+}
+
+/* Workspaces */
+#workspaces {
+    margin: 4px 0;
+    padding: 2px 4px;
+    border-radius: 10px;
+    background-color: rgba(11, 25, 48, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+#workspaces button {
+    padding: 0 10px;
+    margin: 0 2px;
+    border-radius: 8px;
+    color: rgba(226, 232, 240, 0.72);
+    background-color: transparent;
+    border: 1px solid transparent;
+    transition: all 160ms ease;
+}
+
+#workspaces button:hover {
+    color: #f4f7fb;
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+#workspaces button.active,
+#workspaces button.focused {
+    color: #f4f7fb;
+    font-weight: 600;
+    background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(212, 175, 55, 0.20));
+    border: 1px solid rgba(16, 185, 129, 0.68);
+}
+
+#workspaces button.urgent {
+    color: #08111f;
+    background-color: #f87171;
+    border-color: #fca5a5;
+}
+
+/* Focused window title */
+#window {
+    margin: 4px 0;
+    padding: 0 12px;
+    border-radius: 10px;
+    color: #e2e8f0;
+    background-color: rgba(11, 25, 48, 0.44);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+window#waybar.empty #window {
+    background-color: transparent;
+    border-color: transparent;
+    padding: 0;
+    margin: 0;
+}
+
+/* Center clock pill */
+#clock {
+    margin: 4px 0;
+    padding: 0 14px;
+    border-radius: 10px;
+    color: #f4f7fb;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    background-color: rgba(11, 25, 48, 0.56);
+    border: 1px solid rgba(212, 175, 55, 0.42);
+}
+
+/* Right status pills */
+#language,
+#pulseaudio,
+#network,
+#battery {
+    margin: 4px 0;
+    padding: 0 11px;
+    border-radius: 10px;
+    color: #f4f7fb;
+    background-color: rgba(11, 25, 48, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    transition: all 160ms ease;
+}
+
+#language:hover,
+#pulseaudio:hover,
+#network:hover,
+#battery:hover {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.48);
+}
+
+/* Keyboard layout indicator (EN / AR) */
+#language {
+    color: #34d399;
+    font-weight: 600;
+    border-color: rgba(16, 185, 129, 0.42);
+}
+
+#language.ar,
+#language.ara {
+    color: #f3d06b;
+    border-color: rgba(212, 175, 55, 0.56);
+    background-color: rgba(212, 175, 55, 0.14);
+}
+
+/* Audio */
+#pulseaudio.muted {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.40);
+}
+
+/* Network */
+#network.disconnected {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.40);
+}
+
+/* Battery states */
+#battery.charging,
+#battery.plugged,
+#battery.full {
+    color: #34d399;
+    border-color: rgba(16, 185, 129, 0.48);
+}
+
+#battery.warning:not(.charging) {
+    color: #f3d06b;
+    border-color: rgba(212, 175, 55, 0.56);
+}
+
+#battery.critical:not(.charging) {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.64);
+    background-color: rgba(248, 113, 113, 0.16);
+}

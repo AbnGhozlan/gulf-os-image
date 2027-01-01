@@ -12,10 +12,11 @@ RUN CARGO_HOME=/tmp/cargo cargo build --release && \
 #
 # Verified Fedora RPMs (Fedora 45):
 # - Core desktop, gaming & system: niri, xwayland-satellite, foot, swaybg,
-#   wl-clipboard, gamescope, NetworkManager, pipewire, wireplumber,
-#   zram-generator (official Fedora repos)
-# - Typography (AGENTS.md): julietaula-montserrat-fonts (Montserrat, OFL-1.1),
-#   ibm-plex-sans-arabic-fonts (IBM Plex Sans Arabic, OFL-1.1)
+#   waybar, fuzzel, wl-clipboard, gamescope, NetworkManager, pipewire,
+#   wireplumber, zram-generator, papirus-icon-theme, papirus-icon-theme-dark
+# - Typography (AGENTS.md + Unicode/Arabic): julietaula-montserrat-fonts
+#   (Montserrat, OFL-1.1), ibm-plex-sans-arabic-fonts (IBM Plex Sans Arabic,
+#   OFL-1.1), google-noto-sans-fonts, google-noto-sans-arabic-fonts
 
 FROM quay.io/fedora/fedora-bootc:latest
 
@@ -35,6 +36,8 @@ RUN set -eux && \
         gamescope \
         foot \
         swaybg \
+        waybar \
+        fuzzel \
         wl-clipboard \
         brave-browser \
         NetworkManager \
@@ -43,7 +46,11 @@ RUN set -eux && \
         zram-generator \
         fontconfig \
         julietaula-montserrat-fonts \
-        ibm-plex-sans-arabic-fonts && \
+        ibm-plex-sans-arabic-fonts \
+        google-noto-sans-fonts \
+        google-noto-sans-arabic-fonts \
+        papirus-icon-theme \
+        papirus-icon-theme-dark && \
     fc-cache -f && \
     command -v brave-browser && \
     readlink -f /usr/bin/brave-browser && \
@@ -61,9 +68,13 @@ RUN set -eux && \
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
 COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
+COPY system_files/etc/xdg/waybar/config.jsonc /etc/xdg/waybar/config.jsonc
+COPY system_files/etc/xdg/waybar/style.css /etc/xdg/waybar/style.css
+COPY system_files/etc/xdg/fuzzel/fuzzel.ini /etc/xdg/fuzzel/fuzzel.ini
 COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
 RUN chmod 0755 /usr/bin/gulf-session && \
+    chmod 0644 /etc/xdg/waybar/config.jsonc /etc/xdg/waybar/style.css /etc/xdg/fuzzel/fuzzel.ini && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 

@@ -1,0 +1,81 @@
+// Gulf OS Frosted-Glass Top Bar (Waybar)
+// Native Waybar modules only — zero polling shell scripts (0 MB Idle Rule)
+{
+    "layer": "top",
+    "position": "top",
+    "height": 36,
+    "margin-top": 8,
+    "margin-left": 12,
+    "margin-right": 12,
+    "spacing": 8,
+
+    "modules-left": [
+        "niri/workspaces",
+        "niri/window"
+    ],
+    "modules-center": [
+        "clock"
+    ],
+    "modules-right": [
+        "niri/language",
+        "pulseaudio",
+        "network",
+        "battery"
+    ],
+
+    "niri/workspaces": {
+        "format": "{index}",
+        "all-outputs": false
+    },
+
+    "niri/window": {
+        "format": "{title}",
+        "max-length": 40,
+        "icon": true,
+        "icon-size": 16
+    },
+
+    "clock": {
+        "format": "{:%a %b %d  •  %H:%M}",
+        "tooltip-format": "<tt><small>{calendar}</small></tt>"
+    },
+
+    "niri/language": {
+        "format": "{shortDescription}",
+        "format-en": "EN",
+        "format-ar": "AR",
+        "format-us": "EN",
+        "format-ara": "AR",
+        "tooltip-format": "{long}"
+    },
+
+    "pulseaudio": {
+        "format": "♪ {volume}%",
+        "format-muted": "✕ MUTE",
+        "scroll-step": 5,
+        "tooltip-format": "{desc} ({volume}%)"
+    },
+
+    "network": {
+        "format-wifi": "● {essid} {signalStrength}%",
+        "format-ethernet": "● ETH",
+        "format-linked": "○ {ifname}",
+        "format-disconnected": "✕ OFFLINE",
+        "tooltip-format": "{ifname}: {ipaddr}/{cidr}",
+        "tooltip-format-wifi": "{essid} ({signalStrength}%) — {ipaddr}",
+        "tooltip-format-disconnected": "Disconnected"
+    },
+
+    "battery": {
+        "states": {
+            "good": 80,
+            "warning": 30,
+            "critical": 15
+        },
+        "format": "BAT {capacity}%",
+        "format-charging": "↑ {capacity}%",
+        "format-plugged": "● {capacity}%",
+        "format-full": "● 100%",
+        "tooltip-format": "{timeTo} ({capacity}%)"
+    }
+}

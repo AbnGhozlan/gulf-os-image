@@ -14,8 +14,9 @@ debug {
     disable-cursor-plane
 }
 
-// Startup wallpaper
+// Startup wallpaper & frosted-glass top bar
 spawn-at-startup "swaybg" "-i" "/usr/share/backgrounds/gulf-os/wallpaper.png" "-m" "fill"
+spawn-at-startup "waybar"
 
 // Input configuration (English + Arabic toggle via Alt+Shift)
 input {
@@ -77,9 +78,28 @@ window-rule {
     }
 }
 
+// Frosted Liquid Glass blur for Waybar top bar
+layer-rule {
+    match namespace="^waybar$"
+    geometry-corner-radius 14
+    background-effect {
+        blur true
+    }
+}
+
+// Frosted Liquid Glass blur for Fuzzel on-demand launcher
+layer-rule {
+    match namespace="^launcher$"
+    geometry-corner-radius 14
+    background-effect {
+        blur true
+    }
+}
+
 // Keybindings (Mod = Super, plus Alt shortcuts for GNOME Boxes reliability)
 binds {
     // Applications
+    Mod+Space { spawn "fuzzel"; }
     Mod+Q { spawn "foot"; }
     Alt+Return { spawn "foot"; }
     Mod+B { spawn "brave-browser" "--ozone-platform=wayland"; }
