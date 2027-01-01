@@ -1831,7 +1831,7 @@ fn build_modes_editor() -> (GtkBox, Rc<dyn Fn()>) {
     icon_entry.add_css_class("modes-icon-entry");
     icon_entry.set_width_chars(3);
     icon_entry.set_max_width_chars(4);
-    icon_entry.set_alignment(0.5);
+    gtk4::prelude::EntryExt::set_alignment(&icon_entry, 0.5);
     icon_entry.set_placeholder_text(Some("🌊"));
 
     let name_entry = Entry::new();
