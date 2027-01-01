@@ -14,10 +14,15 @@ debug {
     disable-cursor-plane
 }
 
-// Startup wallpaper, native Rust + GTK4 desktop shell, and clipboard history watcher
+// Startup wallpaper, native Rust + GTK4 desktop shell, and essential Wayland services
 spawn-at-startup "swaybg" "-i" "/usr/share/backgrounds/gulf-os/wallpaper.png" "-m" "fill"
 spawn-at-startup "gulf-shell"
 spawn-at-startup "wl-paste" "--watch" "cliphist" "store"
+spawn-at-startup "xwayland-satellite"
+spawn-at-startup "/usr/libexec/polkit-mate-authentication-agent-1"
+spawn-at-startup "mako" "-c" "/etc/xdg/mako/config"
+spawn-at-startup "udiskie" "--no-tray"
+spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c e8f2f5" "timeout" "900" "niri msg action power-off-monitors" "resume" "niri msg action power-on-monitors" "before-sleep" "swaylock -f -c e8f2f5"
 
 // Input configuration (English + Arabic toggle via Alt+Shift)
 input {

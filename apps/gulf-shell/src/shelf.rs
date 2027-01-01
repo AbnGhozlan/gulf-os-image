@@ -77,10 +77,10 @@ impl BottomShelf {
         window.set_anchor(Edge::Bottom, true);
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
-        window.set_exclusive_zone(64);
-        window.set_margin(Edge::Bottom, 10);
-        window.set_margin(Edge::Left, 14);
-        window.set_margin(Edge::Right, 14);
+        window.set_exclusive_zone(52);
+        window.set_margin(Edge::Bottom, 8);
+        window.set_margin(Edge::Left, 12);
+        window.set_margin(Edge::Right, 12);
         window.set_keyboard_mode(KeyboardMode::None);
 
         let root = CenterBox::new();
@@ -89,11 +89,12 @@ impl BottomShelf {
         // ====================================================================
         // Left: 2 separate pills (⌘ Shortcuts + ✦ Gulf AI)
         // ====================================================================
-        let left_box = GtkBox::new(Orientation::Horizontal, 10);
+        let left_box = GtkBox::new(Orientation::Horizontal, 8);
         left_box.set_valign(Align::Center);
 
         let shortcuts_btn = Button::with_label("⌘ Shortcuts");
         shortcuts_btn.set_widget_name("shortcuts-pill");
+        shortcuts_btn.set_valign(Align::Center);
         shortcuts_btn.set_tooltip_text(Some("Quick Shortcuts & Actions"));
         {
             let toggle = on_toggle.clone();
@@ -102,6 +103,7 @@ impl BottomShelf {
 
         let ai_btn = Button::with_label("✦ Gulf AI");
         ai_btn.set_widget_name("gulf-ai-pill");
+        ai_btn.set_valign(Align::Center);
         ai_btn.set_tooltip_text(Some("Gulf AI (Mod+Ctrl+Space)"));
         {
             let toggle = on_toggle.clone();
@@ -120,6 +122,7 @@ impl BottomShelf {
 
         let launcher_btn = Button::with_label("✦");
         launcher_btn.add_css_class("dock-launcher-btn");
+        launcher_btn.set_valign(Align::Center);
         launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
         {
             let toggle = on_toggle.clone();
@@ -128,8 +131,10 @@ impl BottomShelf {
 
         let sep = Separator::new(Orientation::Vertical);
         sep.add_css_class("dock-separator");
+        sep.set_valign(Align::Center);
+        sep.set_size_request(1, 18);
 
-        let dock_items_box = GtkBox::new(Orientation::Horizontal, 4);
+        let dock_items_box = GtkBox::new(Orientation::Horizontal, 6);
         dock_items_box.set_valign(Align::Center);
 
         dock_pill.append(&launcher_btn);
@@ -370,7 +375,7 @@ impl BottomShelf {
                 .map(|w| w.id);
 
             let icon_name = pick_available_icon(pinned.icon_candidates);
-            let icon = build_icon_image(Some(icon_name), 26);
+            let icon = build_icon_image(Some(icon_name), 24);
 
             let btn = make_dock_button(icon, is_running, is_focused);
             let tip = if let Some(w) = matching_wins.first() {
@@ -424,7 +429,7 @@ impl BottomShelf {
                     } else {
                         None
                     });
-            let icon = build_icon_image(icon_opt, 26);
+            let icon = build_icon_image(icon_opt, 24);
 
             let btn = make_dock_button(icon, true, win.is_focused);
             let tooltip = win

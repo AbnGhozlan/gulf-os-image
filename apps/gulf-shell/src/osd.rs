@@ -36,8 +36,8 @@ impl OsdPill {
         window.set_namespace(Some("gulf-shell-osd"));
         window.set_layer(Layer::Overlay);
         window.set_anchor(Edge::Bottom, true);
-        window.set_margin(Edge::Bottom, 84);
-        window.set_exclusive_zone(0);
+        window.set_margin(Edge::Bottom, 64);
+        window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::None);
 
         let pill = GtkBox::new(Orientation::Horizontal, 12);

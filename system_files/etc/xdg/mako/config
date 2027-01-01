@@ -1,0 +1,17 @@
+# Gulf OS — Mako Notification Daemon (Light Frosted-Glass Theme)
+font=Montserrat, IBM Plex Sans Arabic, Noto Sans 11
+background-color=#f5fafcd9
+text-color=#18262f
+border-color=#ffffffe6
+border-size=1
+border-radius=16
+padding=12,16
+margin=14
+width=340
+default-timeout=5000
+layer=overlay
+anchor=top-right
+
+[urgency=high]
+border-color=#dc2626cc
+default-timeout=0

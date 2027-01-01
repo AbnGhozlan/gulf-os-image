@@ -302,6 +302,7 @@ pub fn set_brightness(percent: f64) {
 pub fn lock_session() {
     if Path::new("/usr/bin/swaylock").exists() {
         let _ = Command::new("swaylock")
+            .args(["-f", "-c", "e8f2f5"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -314,6 +315,117 @@ pub fn lock_session() {
             .stderr(Stdio::null())
             .spawn();
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RamStats {
+    pub used_mb: u64,
+    pub total_mb: u64,
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CpuSample {
+    pub idle: u64,
+    pub total: u64,
+}
+
+pub fn read_ram_stats() -> RamStats {
+    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
+        return RamStats {
+            used_mb: 0,
+            total_mb: 0,
+            percent: 0.0,
+        };
+    };
+
+    let mut mem_total_kb: u64 = 0;
+    let mut mem_available_kb: Option<u64> = None;
+    let mut mem_free_kb: u64 = 0;
+    let mut buffers_kb: u64 = 0;
+    let mut cached_kb: u64 = 0;
+
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(val) = val_str.parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "MemTotal:" => mem_total_kb = val,
+            "MemAvailable:" => mem_available_kb = Some(val),
+            "MemFree:" => mem_free_kb = val,
+            "Buffers:" => buffers_kb = val,
+            "Cached:" => cached_kb = val,
+            _ => {}
+        }
+    }
+
+    let avail_kb = mem_available_kb.unwrap_or(mem_free_kb + buffers_kb + cached_kb);
+    let used_kb = mem_total_kb.saturating_sub(avail_kb);
+    let used_mb = used_kb / 1024;
+    let total_mb = mem_total_kb / 1024;
+    let percent = if mem_total_kb > 0 {
+        ((used_kb as f64 / mem_total_kb as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+
+    RamStats {
+        used_mb,
+        total_mb,
+        percent,
+    }
+}
+
+pub fn read_cpu_sample() -> Option<CpuSample> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let line = text.lines().next()?;
+    if !line.starts_with("cpu ") {
+        return None;
+    }
+    let vals: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    let idle = vals[3].saturating_add(*vals.get(4).unwrap_or(&0));
+    let total: u64 = vals.iter().copied().sum();
+    Some(CpuSample { idle, total })
+}
+
+pub fn cpu_usage_percent(prev: CpuSample, cur: CpuSample) -> f64 {
+    let delta_total = cur.total.saturating_sub(prev.total);
+    let delta_idle = cur.idle.saturating_sub(prev.idle);
+    if delta_total == 0 {
+        return 0.0;
+    }
+    let busy = delta_total.saturating_sub(delta_idle);
+    ((busy as f64 / delta_total as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn read_storage_free_gb() -> f64 {
+    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+    let root = c"/";
+    let rc = unsafe { libc::statvfs(root.as_ptr(), &mut vfs) };
+    if rc != 0 {
+        return 0.0;
+    }
+    let block_size = if vfs.f_frsize > 0 {
+        vfs.f_frsize as u128
+    } else {
+        vfs.f_bsize as u128
+    };
+    let avail_bytes = (vfs.f_bavail as u128).saturating_mul(block_size);
+    avail_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
 }
 
 pub fn systemctl_action(arg: &str) {

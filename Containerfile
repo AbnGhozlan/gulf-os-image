@@ -19,8 +19,10 @@ RUN CARGO_HOME=/tmp/cargo cargo build --release
 # Verified Fedora RPMs (Fedora 45):
 # - Core desktop, gaming & system: niri, xwayland-satellite, foot, swaybg,
 #   gtk4, gtk4-layer-shell, wl-clipboard, cliphist, brightnessctl, gamescope,
-#   NetworkManager, pipewire, wireplumber, spice-vdagent, zram-generator,
-#   papirus-icon-theme, papirus-icon-theme-dark
+#   xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-gnome,
+#   mate-polkit, swaylock, swayidle, mako, udiskie, curl, NetworkManager,
+#   pipewire, wireplumber, spice-vdagent, zram-generator, papirus-icon-theme,
+#   papirus-icon-theme-dark
 # - Typography (AGENTS.md + Unicode/Arabic/Symbols): julietaula-montserrat-fonts
 #   (Montserrat, OFL-1.1), ibm-plex-sans-arabic-fonts (IBM Plex Sans Arabic,
 #   OFL-1.1), google-noto-sans-fonts, google-noto-sans-arabic-fonts,
@@ -50,6 +52,15 @@ RUN set -eux && \
         wl-clipboard \
         cliphist \
         brightnessctl \
+        xdg-desktop-portal \
+        xdg-desktop-portal-gtk \
+        xdg-desktop-portal-gnome \
+        mate-polkit \
+        swaylock \
+        swayidle \
+        mako \
+        udiskie \
+        curl \
         brave-browser \
         NetworkManager \
         pipewire \
@@ -82,9 +93,11 @@ RUN set -eux && \
 # Install static system configuration (zRAM config for 4 GB+ RAM responsiveness)
 COPY system_files/ /
 COPY system_files/etc/xdg/foot/foot.ini /etc/xdg/foot/foot.ini
+COPY system_files/etc/xdg/mako/config /etc/xdg/mako/config
 COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
 RUN chmod 0755 /usr/bin/gulf-session && \
+    chmod 0644 /etc/xdg/mako/config && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 

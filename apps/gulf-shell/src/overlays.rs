@@ -52,7 +52,7 @@ impl OverlayHost {
         window.set_anchor(Edge::Bottom, true);
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
-        window.set_exclusive_zone(0);
+        window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
 
         let backdrop = GtkBox::new(Orientation::Vertical, 0);
@@ -67,7 +67,7 @@ impl OverlayHost {
         revealer.set_vexpand(true);
         revealer.set_hexpand(true);
         revealer.set_valign(Align::End);
-        revealer.set_margin_bottom(14);
+        revealer.set_margin_bottom(60);
 
         match anchor {
             CardAnchor::BottomCenter => {
@@ -75,11 +75,11 @@ impl OverlayHost {
             }
             CardAnchor::BottomLeft => {
                 revealer.set_halign(Align::Start);
-                revealer.set_margin_start(14);
+                revealer.set_margin_start(12);
             }
             CardAnchor::BottomRight => {
                 revealer.set_halign(Align::End);
-                revealer.set_margin_end(14);
+                revealer.set_margin_end(12);
             }
         }
 

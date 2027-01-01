@@ -175,6 +175,17 @@ fn parse_desktop_file(path: &Path, id: &str) -> Option<DesktopEntry> {
         return None;
     }
 
+    // Filter duplicate Foot utility entries while keeping main Foot terminal visible.
+    let id_lower = id.to_ascii_lowercase();
+    let name_lower = name.trim().to_ascii_lowercase();
+    if id_lower == "footclient"
+        || id_lower == "foot-server"
+        || name_lower == "foot client"
+        || name_lower == "foot server"
+    {
+        return None;
+    }
+
     Some(DesktopEntry {
         id: id.to_string(),
         name,

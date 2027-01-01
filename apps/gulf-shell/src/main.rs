@@ -9,6 +9,7 @@ mod quicksettings;
 mod shelf;
 mod shortcuts;
 mod sysinfo;
+mod widgets;
 
 use ai_bar::AiBarOverlay;
 use desktop_entries::scan_desktop_entries;
@@ -254,6 +255,7 @@ fn build_shell(app: &Application) {
     };
 
     let osd = OsdPill::new(app);
+    widgets::build_desktop_widgets(app);
 
     let controller = Rc::new(ShellController {
         app: app.clone(),

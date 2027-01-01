@@ -1,0 +1,484 @@
+use crate::sysinfo::{self, CpuSample};
+use gtk::cairo::LineCap;
+use gtk::prelude::*;
+use gtk::{
+    glib, Align, Application, ApplicationWindow, Box as GtkBox, CheckButton, DrawingArea, Label,
+    Orientation, Overlay,
+};
+use gtk4 as gtk;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
+use std::env;
+use std::f64::consts::PI;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+const OPEN_METEO_URL: &str =
+    "https://api.open-meteo.com/v1/forecast?latitude=26.2285&longitude=50.5860&current_weather=true";
+
+thread_local! {
+    static WEATHER_DISPATCHER: RefCell<Option<Rc<dyn Fn(Option<WeatherData>)>>> = const { RefCell::new(None) };
+}
+
+#[derive(Debug, Clone)]
+struct WeatherData {
+    temp_c: f64,
+    weather_code: i32,
+    is_day: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoResponse {
+    current_weather: Option<OpenMeteoCurrent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoCurrent {
+    temperature: f64,
+    weathercode: i32,
+    #[serde(default = "default_is_day")]
+    is_day: i32,
+}
+
+fn default_is_day() -> i32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TaskItem {
+    title: String,
+    checked: bool,
+}
+
+pub fn build_desktop_widgets(app: &Application) {
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("Gulf OS Widgets")
+        .decorated(false)
+        .build();
+    window.add_css_class("transparent-window");
+
+    window.init_layer_shell();
+    window.set_namespace(Some("gulf-shell-widgets"));
+    window.set_layer(Layer::Bottom);
+    window.set_anchor(Edge::Right, true);
+    window.set_margin(Edge::Right, 20);
+    window.set_exclusive_zone(0);
+    window.set_keyboard_mode(KeyboardMode::OnDemand);
+
+    let stack = GtkBox::new(Orientation::Vertical, 12);
+    stack.add_css_class("widgets-stack");
+    stack.set_width_request(260);
+    stack.set_valign(Align::Center);
+
+    let clock_card = build_clock_card();
+    let weather_card = build_weather_card();
+    let stats_card = build_stats_card();
+    let tasks_card = build_tasks_card();
+
+    stack.append(&clock_card);
+    stack.append(&weather_card);
+    stack.append(&stats_card);
+    stack.append(&tasks_card);
+
+    window.set_child(Some(&stack));
+    window.present();
+}
+
+// ============================================================================
+// Card 1: Clock & Location
+// ============================================================================
+
+fn build_clock_card() -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 2);
+    card.add_css_class("widget-card");
+    card.add_css_class("widget-clock-card");
+
+    let time_label = Label::new(Some("00:00"));
+    time_label.add_css_class("widget-clock-time");
+    time_label.set_halign(Align::Start);
+
+    let date_label = Label::new(Some("Friday, Jan 1"));
+    date_label.add_css_class("widget-clock-date");
+    date_label.set_halign(Align::Start);
+
+    let loc_label = Label::new(Some("Manama, Bahrain"));
+    loc_label.add_css_class("widget-clock-loc");
+    loc_label.set_halign(Align::Start);
+
+    card.append(&time_label);
+    card.append(&date_label);
+    card.append(&loc_label);
+
+    let update_clock = {
+        let t_lbl = time_label.clone();
+        let d_lbl = date_label.clone();
+        move || {
+            if let Ok(now) = glib::DateTime::now_local() {
+                if let Ok(t) = now.format("%H:%M") {
+                    t_lbl.set_text(&t);
+                }
+                if let Ok(d) = now.format("%A, %b %-d") {
+                    d_lbl.set_text(&d);
+                }
+            }
+            glib::ControlFlow::Continue
+        }
+    };
+
+    let _ = update_clock();
+    glib::timeout_add_seconds_local(10, update_clock);
+
+    card
+}
+
+// ============================================================================
+// Card 2: Weather (Open-Meteo via background curl every 30 min)
+// ============================================================================
+
+fn build_weather_card() -> GtkBox {
+    let card = GtkBox::new(Orientation::Horizontal, 12);
+    card.add_css_class("widget-card");
+    card.add_css_class("widget-weather-card");
+    card.set_valign(Align::Center);
+
+    let glyph_label = Label::new(Some("☁"));
+    glyph_label.add_css_class("widget-weather-glyph");
+    glyph_label.set_valign(Align::Center);
+
+    let info_box = GtkBox::new(Orientation::Vertical, 2);
+    info_box.set_valign(Align::Center);
+    info_box.set_hexpand(true);
+
+    let title_label = Label::new(Some("Manama • --°C"));
+    title_label.add_css_class("widget-weather-title");
+    title_label.set_halign(Align::Start);
+
+    let cond_label = Label::new(Some("Offline"));
+    cond_label.add_css_class("widget-weather-cond");
+    cond_label.set_halign(Align::Start);
+
+    info_box.append(&title_label);
+    info_box.append(&cond_label);
+
+    card.append(&glyph_label);
+    card.append(&info_box);
+
+    WEATHER_DISPATCHER.with(|slot| {
+        let g_lbl = glyph_label.clone();
+        let t_lbl = title_label.clone();
+        let c_lbl = cond_label.clone();
+        *slot.borrow_mut() = Some(Rc::new(move |data: Option<WeatherData>| {
+            if let Some(w) = data {
+                let (glyph, desc) = weather_code_info(w.weather_code, w.is_day);
+                g_lbl.set_text(glyph);
+                t_lbl.set_text(&format!("Manama • {}°C", w.temp_c.round() as i32));
+                c_lbl.set_text(desc);
+            } else {
+                g_lbl.set_text("☁");
+                t_lbl.set_text("Manama • --°C");
+                c_lbl.set_text("Offline");
+            }
+        }));
+    });
+
+    thread::spawn(move || loop {
+        let fetched = fetch_open_meteo();
+        glib::MainContext::default().invoke(move || {
+            WEATHER_DISPATCHER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(fetched);
+                }
+            });
+        });
+        thread::sleep(Duration::from_secs(1800));
+    });
+
+    card
+}
+
+fn fetch_open_meteo() -> Option<WeatherData> {
+    let out = Command::new("curl")
+        .args(["-s", "--max-time", "5", OPEN_METEO_URL])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    let parsed: OpenMeteoResponse = serde_json::from_slice(&out.stdout).ok()?;
+    let cw = parsed.current_weather?;
+    Some(WeatherData {
+        temp_c: cw.temperature,
+        weather_code: cw.weathercode,
+        is_day: cw.is_day != 0,
+    })
+}
+
+fn weather_code_info(code: i32, is_day: bool) -> (&'static str, &'static str) {
+    match code {
+        0 => (if is_day { "☀" } else { "🌙" }, "Clear Sky"),
+        1 => (if is_day { "🌤" } else { "🌙" }, "Mostly Clear"),
+        2 => ("⛅", "Partly Cloudy"),
+        3 => ("☁", "Overcast"),
+        45 | 48 => ("🌫", "Foggy"),
+        51 | 53 | 55 | 56 | 57 => ("🌦", "Drizzle"),
+        61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 => ("🌧", "Rain"),
+        71 | 73 | 75 | 77 | 85 | 86 => ("❄", "Snow"),
+        95 | 96 | 99 => ("⛈", "Thunderstorm"),
+        _ => ("⛅", "Fair"),
+    }
+}
+
+// ============================================================================
+// Card 3: System Stats (Cairo RAM ring + RAM / CPU / Storage)
+// ============================================================================
+
+fn build_stats_card() -> GtkBox {
+    let card = GtkBox::new(Orientation::Horizontal, 14);
+    card.add_css_class("widget-card");
+    card.add_css_class("widget-stats-card");
+    card.set_valign(Align::Center);
+
+    let ram_percent = Rc::new(Cell::new(0.0_f64));
+    let prev_cpu: Rc<Cell<Option<CpuSample>>> = Rc::new(Cell::new(sysinfo::read_cpu_sample()));
+
+    let ring_overlay = Overlay::new();
+    ring_overlay.set_valign(Align::Center);
+
+    let ring_area = DrawingArea::new();
+    ring_area.set_content_width(66);
+    ring_area.set_content_height(66);
+
+    {
+        let ram_pct_c = ram_percent.clone();
+        ring_area.set_draw_func(move |_, cr, width, height| {
+            let w = width as f64;
+            let h = height as f64;
+            let cx = w / 2.0;
+            let cy = h / 2.0;
+            let stroke = 6.0;
+            let radius = (w.min(h) / 2.0) - stroke;
+            if radius <= 1.0 {
+                return;
+            }
+
+            // Track ring
+            cr.set_line_width(stroke);
+            cr.set_line_cap(LineCap::Round);
+            cr.set_source_rgba(0.043, 0.098, 0.188, 0.12);
+            cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+
+            // Teal progress arc
+            let frac = (ram_pct_c.get() / 100.0).clamp(0.0, 1.0);
+            if frac > 0.005 {
+                let start = -PI / 2.0;
+                let end = start + (2.0 * PI * frac);
+                cr.set_source_rgba(0.063, 0.725, 0.506, 0.95);
+                cr.arc(cx, cy, radius, start, end);
+                let _ = cr.stroke();
+            }
+        });
+    }
+
+    let ring_pct_label = Label::new(Some("0%"));
+    ring_pct_label.add_css_class("widget-ring-pct");
+    ring_pct_label.set_halign(Align::Center);
+    ring_pct_label.set_valign(Align::Center);
+
+    ring_overlay.set_child(Some(&ring_area));
+    ring_overlay.add_overlay(&ring_pct_label);
+
+    let metrics_box = GtkBox::new(Orientation::Vertical, 4);
+    metrics_box.set_valign(Align::Center);
+    metrics_box.set_hexpand(true);
+
+    let ram_label = Label::new(Some("RAM: -- MB"));
+    ram_label.add_css_class("widget-stat-line");
+    ram_label.set_halign(Align::Start);
+
+    let cpu_label = Label::new(Some("CPU: 0%"));
+    cpu_label.add_css_class("widget-stat-line");
+    cpu_label.set_halign(Align::Start);
+
+    let storage_label = Label::new(Some("Storage: -- GB Free"));
+    storage_label.add_css_class("widget-stat-line");
+    storage_label.set_halign(Align::Start);
+
+    metrics_box.append(&ram_label);
+    metrics_box.append(&cpu_label);
+    metrics_box.append(&storage_label);
+
+    card.append(&ring_overlay);
+    card.append(&metrics_box);
+
+    let refresh_stats = {
+        let ram_pct_c = ram_percent.clone();
+        let prev_cpu_c = prev_cpu.clone();
+        let ring_area_c = ring_area.clone();
+        let ring_pct_lbl = ring_pct_label.clone();
+        let ram_lbl = ram_label.clone();
+        let cpu_lbl = cpu_label.clone();
+        let storage_lbl = storage_label.clone();
+        move || {
+            let ram = sysinfo::read_ram_stats();
+            ram_pct_c.set(ram.percent);
+            ring_pct_lbl.set_text(&format!("{}%", ram.percent.round() as u32));
+            ram_lbl.set_text(&format!("RAM: {} MB", ram.used_mb));
+            ram_lbl.set_tooltip_text(Some(&format!(
+                "RAM: {} / {} MB ({:.0}%)",
+                ram.used_mb, ram.total_mb, ram.percent
+            )));
+            ring_area_c.queue_draw();
+
+            if let Some(cur_cpu) = sysinfo::read_cpu_sample() {
+                let pct = if let Some(prev) = prev_cpu_c.get() {
+                    sysinfo::cpu_usage_percent(prev, cur_cpu)
+                } else {
+                    0.0
+                };
+                prev_cpu_c.set(Some(cur_cpu));
+                cpu_lbl.set_text(&format!("CPU: {}%", pct.round() as u32));
+            }
+
+            let free_gb = sysinfo::read_storage_free_gb();
+            storage_lbl.set_text(&format!("Storage: {:.1} GB Free", free_gb));
+
+            glib::ControlFlow::Continue
+        }
+    };
+
+    let _ = refresh_stats();
+    glib::timeout_add_seconds_local(3, refresh_stats);
+
+    card
+}
+
+// ============================================================================
+// Card 4: Interactive Tasks (persisted to ~/.config/gulf-os/tasks.json)
+// ============================================================================
+
+fn tasks_file_path() -> PathBuf {
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/gulf-os/tasks.json")
+}
+
+fn default_tasks() -> Vec<TaskItem> {
+    vec![
+        TaskItem {
+            title: "Review Gulf OS Specs".to_string(),
+            checked: true,
+        },
+        TaskItem {
+            title: "Translate Arabic UI".to_string(),
+            checked: false,
+        },
+        TaskItem {
+            title: "Team Sync".to_string(),
+            checked: false,
+        },
+    ]
+}
+
+fn load_or_seed_tasks() -> Vec<TaskItem> {
+    let path = tasks_file_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(items) = serde_json::from_str::<Vec<TaskItem>>(&raw) {
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    let seeded = default_tasks();
+    save_tasks(&seeded);
+    seeded
+}
+
+fn save_tasks(tasks: &[TaskItem]) {
+    let path = tasks_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(tasks) {
+        let _ = fs::write(&path, json);
+    }
+}
+
+fn build_tasks_card() -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 8);
+    card.add_css_class("widget-card");
+    card.add_css_class("widget-tasks-card");
+
+    let tasks = Rc::new(RefCell::new(load_or_seed_tasks()));
+
+    let header_row = GtkBox::new(Orientation::Horizontal, 6);
+    let title = Label::new(Some("Tasks"));
+    title.add_css_class("widget-tasks-title");
+    title.set_halign(Align::Start);
+    title.set_hexpand(true);
+
+    let count_label = Label::new(None);
+    count_label.add_css_class("widget-tasks-count");
+    count_label.set_halign(Align::End);
+
+    header_row.append(&title);
+    header_row.append(&count_label);
+    card.append(&header_row);
+
+    let update_count = {
+        let tasks_c = tasks.clone();
+        let cnt_lbl = count_label.clone();
+        Rc::new(move || {
+            let list = tasks_c.borrow();
+            let done = list.iter().filter(|t| t.checked).count();
+            cnt_lbl.set_text(&format!("{}/{}", done, list.len()));
+        })
+    };
+    update_count();
+
+    let list_box = GtkBox::new(Orientation::Vertical, 6);
+    let initial_len = tasks.borrow().len();
+
+    for idx in 0..initial_len {
+        let (title_text, is_checked) = {
+            let list = tasks.borrow();
+            (list[idx].title.clone(), list[idx].checked)
+        };
+
+        let check = CheckButton::with_label(&title_text);
+        check.add_css_class("widget-task-check");
+        check.set_active(is_checked);
+        if is_checked {
+            check.add_css_class("task-done");
+        }
+
+        let tasks_c = tasks.clone();
+        let update_cnt_c = update_count.clone();
+        check.connect_toggled(move |btn| {
+            let active = btn.is_active();
+            if active {
+                btn.add_css_class("task-done");
+            } else {
+                btn.remove_css_class("task-done");
+            }
+            {
+                let mut list = tasks_c.borrow_mut();
+                if let Some(item) = list.get_mut(idx) {
+                    item.checked = active;
+                }
+                save_tasks(&list);
+            }
+            update_cnt_c();
+        });
+
+        list_box.append(&check);
+    }
+
+    card.append(&list_box);
+    card
+}
