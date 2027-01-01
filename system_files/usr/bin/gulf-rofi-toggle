@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+# Gulf OS — Toggle-on-second-click helper for on-demand Rofi overlays (0 MB idle)
+# Usage:
+#   gulf-rofi-toggle --close-if-running
+#       Exits 0 if an active rofi process was closed, 1 otherwise.
+#   gulf-rofi-toggle <mode> <theme-path> [extra rofi args...]
+#       Closes active rofi if running; otherwise launches rofi with the given mode & theme.
+set -euo pipefail
+
+if [[ "${1:-}" == "--close-if-running" ]]; then
+    if pgrep -x rofi >/dev/null 2>&1; then
+        pkill -x rofi || true
+        exit 0
+    fi
+    exit 1
+fi
+
+if pgrep -x rofi >/dev/null 2>&1; then
+    pkill -x rofi || true
+    exit 0
+fi
+
+MODE="${1:-drun}"
+THEME="${2:-/etc/xdg/rofi/gulf-launcher.rasi}"
+if (( $# >= 2 )); then
+    shift 2
+else
+    shift $#
+fi
+
+exec rofi -show "${MODE}" -theme "${THEME}" "$@"

@@ -209,11 +209,14 @@ tooltip label {
 #language {
     color: #0f766e;
     font-weight: 700;
+    min-width: 28px;
     padding: 0 9px;
 }
 
 #language.ar,
-#language.ara {
+#language.AR,
+#language.ara,
+#language.ARA {
     color: #9a6b00;
 }
 

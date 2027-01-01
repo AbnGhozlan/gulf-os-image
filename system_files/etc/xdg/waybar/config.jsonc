@@ -28,14 +28,14 @@
     ],
 
     "custom/shortcuts": {
-        "format": "⌘  Shortcuts",
+        "format": "⌘ Shortcuts",
         "tooltip": true,
         "tooltip-format": "Gulf Quick Actions",
         "on-click": "/usr/bin/gulf-shortcuts"
     },
 
     "custom/gulf-ai": {
-        "format": "✦  Gulf AI",
+        "format": "✦ Gulf AI",
         "tooltip": true,
         "tooltip-format": "Gulf AI (Mod+Ctrl+Space)",
         "on-click": "/usr/bin/gulf-ai-bar"
@@ -45,7 +45,7 @@
         "format": "✦",
         "tooltip": true,
         "tooltip-format": "Applications (Mod+Space)",
-        "on-click": "rofi -show drun -theme /etc/xdg/rofi/gulf-launcher.rasi"
+        "on-click": "/usr/bin/gulf-rofi-toggle drun /etc/xdg/rofi/gulf-launcher.rasi"
     },
 
     "custom/sep": {
@@ -103,11 +103,16 @@
     },
 
     "niri/language": {
-        "format": "{short}",
+        "format": "{}",
         "format-en": "EN",
-        "format-ar": "AR",
+        "format-EN": "EN",
         "format-us": "EN",
+        "format-US": "EN",
+        "format-ar": "AR",
+        "format-AR": "AR",
         "format-ara": "AR",
+        "format-ARA": "AR",
+        "min-length": 2,
         "on-click": "niri msg action switch-layout next",
         "tooltip-format": "Keyboard: {long} (click or Alt+Shift to switch)"
     },

@@ -1,7 +1,11 @@
 #!/usr/bin/bash
 # Gulf OS — Gulf AI on-demand overlay bar (Batch 1 stub until native Rust app in Batch 5)
-# Strictly on-demand — 0 MB idle when closed.
+# Strictly on-demand — 0 MB idle when closed. Supports toggle-on-second-click.
 set -euo pipefail
+
+if /usr/bin/gulf-rofi-toggle --close-if-running; then
+    exit 0
+fi
 
 QUERY="$(
     rofi -dmenu \

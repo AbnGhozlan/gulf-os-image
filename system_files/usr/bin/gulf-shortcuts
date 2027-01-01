@@ -1,7 +1,11 @@
 #!/usr/bin/bash
 # Gulf OS — Quick Shortcuts / Actions menu
-# Strictly on-demand — 0 MB idle when closed.
+# Strictly on-demand — 0 MB idle when closed. Supports toggle-on-second-click.
 set -euo pipefail
+
+if /usr/bin/gulf-rofi-toggle --close-if-running; then
+    exit 0
+fi
 
 OPT_SCREENSHOT="📷  Screenshot (Overview / Region)"
 OPT_LANGUAGE="🌐  Switch Language (EN / AR)"

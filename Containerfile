@@ -39,6 +39,7 @@ RUN set -eux && \
         swaybg \
         waybar \
         rofi \
+        procps-ng \
         wl-clipboard \
         brave-browser \
         NetworkManager \
@@ -79,9 +80,10 @@ COPY system_files/etc/xdg/rofi/gulf-menu.rasi /etc/xdg/rofi/gulf-menu.rasi
 COPY system_files/etc/xdg/rofi/gulf-ai.rasi /etc/xdg/rofi/gulf-ai.rasi
 COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
+COPY system_files/usr/bin/gulf-rofi-toggle /usr/bin/gulf-rofi-toggle
 COPY system_files/usr/bin/gulf-ai-bar /usr/bin/gulf-ai-bar
 COPY system_files/usr/bin/gulf-shortcuts /usr/bin/gulf-shortcuts
-RUN chmod 0755 /usr/bin/gulf-session /usr/bin/gulf-ai-bar /usr/bin/gulf-shortcuts && \
+RUN chmod 0755 /usr/bin/gulf-session /usr/bin/gulf-rofi-toggle /usr/bin/gulf-ai-bar /usr/bin/gulf-shortcuts && \
     chmod 0644 /etc/xdg/waybar/config.jsonc /etc/xdg/waybar/style.css /etc/xdg/rofi/*.rasi && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
