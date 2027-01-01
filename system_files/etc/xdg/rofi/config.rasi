@@ -1,0 +1,148 @@
+/* Gulf OS Light Frosted-Glass App Drawer (Rofi — Wayland-native)
+ * Strictly on-demand — 0 MB idle when closed.
+ * Floating cleanly above the 4-pill bottom shelf with a 4x3 Papirus icon grid.
+ */
+
+configuration {
+    modi: "drun";
+    show-icons: true;
+    icon-theme: "Papirus";
+    drun-display-format: "{name}";
+    display-drun: "⌕";
+    font: "Montserrat 11";
+    hover-select: true;
+    me-select-entry: "";
+    me-accept-entry: "MousePrimary";
+}
+
+@theme "/dev/null"
+
+* {
+    bg-glass:          rgba(245, 250, 252, 0.84);
+    bg-input:          rgba(255, 255, 255, 0.82);
+    bg-selected:       rgba(16, 185, 129, 0.16);
+    bg-hover:          rgba(255, 255, 255, 0.52);
+    border-glass:      rgba(255, 255, 255, 0.90);
+    border-input:      rgba(16, 185, 129, 0.36);
+    border-selected:   rgba(212, 175, 55, 0.72);
+    fg-primary:        #1a2730;
+    fg-muted:          #5b6f7c;
+    fg-accent:         #0f766e;
+
+    background-color:  transparent;
+    text-color:        @fg-primary;
+    margin:            0px;
+    padding:           0px;
+    spacing:           0px;
+}
+
+window {
+    location:          south;
+    anchor:            south;
+    y-offset:          -76px;
+    width:             640px;
+    background-color:  @bg-glass;
+    border:            1px;
+    border-color:      @border-glass;
+    border-radius:     22px;
+    padding:           20px;
+}
+
+mainbox {
+    orientation:       vertical;
+    children:          [ inputbar, listview ];
+    spacing:           18px;
+    background-color:  transparent;
+}
+
+inputbar {
+    orientation:       horizontal;
+    children:          [ prompt, entry ];
+    background-color:  @bg-input;
+    border:            1px;
+    border-color:      @border-input;
+    border-radius:     999px;
+    padding:           11px 18px;
+    spacing:           10px;
+}
+
+prompt {
+    text-color:        @fg-accent;
+    background-color:  transparent;
+    vertical-align:    0.5;
+    font:              "Montserrat SemiBold 13";
+}
+
+entry {
+    placeholder:       "Search Gulf OS...";
+    placeholder-color: @fg-muted;
+    text-color:        @fg-primary;
+    background-color:  transparent;
+    vertical-align:    0.5;
+    cursor:            text;
+}
+
+listview {
+    columns:           4;
+    lines:             3;
+    fixed-height:      true;
+    fixed-columns:     true;
+    cycle:             true;
+    dynamic:           true;
+    layout:            vertical;
+    flow:              horizontal;
+    spacing:           12px;
+    scrollbar:         false;
+    background-color:  transparent;
+}
+
+element {
+    orientation:       vertical;
+    padding:           14px 10px;
+    spacing:           8px;
+    border:            1px;
+    border-color:      transparent;
+    border-radius:     16px;
+    background-color:  transparent;
+    text-color:        @fg-primary;
+    cursor:            pointer;
+}
+
+element normal.normal,
+element alternate.normal {
+    background-color:  transparent;
+    border-color:      transparent;
+    text-color:        @fg-primary;
+}
+
+element normal.active,
+element alternate.active {
+    background-color:  @bg-hover;
+    border-color:      @border-glass;
+    text-color:        @fg-primary;
+}
+
+element selected.normal,
+element selected.active {
+    background-color:  @bg-selected;
+    border:            1px;
+    border-color:      @border-selected;
+    text-color:        #0b1930;
+}
+
+element-icon {
+    size:              48px;
+    horizontal-align:  0.5;
+    vertical-align:    0.5;
+    background-color:  transparent;
+    cursor:            inherit;
+}
+
+element-text {
+    horizontal-align:  0.5;
+    vertical-align:    0.5;
+    background-color:  transparent;
+    text-color:        inherit;
+    cursor:            inherit;
+    font:              "Montserrat Medium 10";
+}

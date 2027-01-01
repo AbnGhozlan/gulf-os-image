@@ -1,10 +1,11 @@
-/* Gulf OS Frosted-Glass Top Bar Stylesheet (GTK3 CSS for Waybar)
- * Palette matched to foot.ini, niri/config.kdl, and gulf-greeter:
- * - Deep navy glass: #060d19 / #08111f / #0b1930
- * - Foreground:      #f4f7fb / #e2e8f0
- * - Emerald accent:  #10b981 / #34d399
- * - Gold accent:     #d4af37 / #f3d06b
- * - Alert red:       #f87171
+/* Gulf OS 4-Pill Floating Bottom Shelf Stylesheet (GTK3 CSS for Waybar)
+ * Light Frosted-Glass Desktop Layout with Gulf OS palette:
+ * - Frosted pill glass: rgba(242, 248, 250, 0.72)
+ * - Pill glass border:  rgba(255, 255, 255, 0.85)
+ * - Slate foreground:   #18262f / #0b1930
+ * - Emerald accent:     #10b981 / #0f766e
+ * - Gold accent:        #d4af37
+ * - Alert red:          #dc2626
  */
 
 * {
@@ -16,166 +17,238 @@
     min-height: 0;
 }
 
+/* Fully transparent host window — only the 4 floating glass pills are visible */
 window#waybar {
-    background-color: rgba(8, 17, 31, 0.78);
-    color: #f4f7fb;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 14px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #18262f;
 }
 
 tooltip {
-    background-color: rgba(8, 17, 31, 0.94);
-    color: #f4f7fb;
-    border: 1px solid rgba(16, 185, 129, 0.48);
-    border-radius: 10px;
+    background-color: rgba(245, 250, 252, 0.94);
+    color: #18262f;
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 12px;
+    box-shadow: 0 6px 18px rgba(15, 35, 45, 0.16);
 }
 
 tooltip label {
-    color: #f4f7fb;
-    padding: 4px 8px;
+    color: #18262f;
+    padding: 4px 10px;
 }
 
-/* Module groups */
+/* Keep modules-left container transparent so its 2 pills float independently */
 .modules-left {
-    margin-left: 6px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
 }
 
+/* Shared Light Frosted-Glass floating pill surface (4 pills total) */
+#custom-shortcuts,
+#custom-gulf-ai,
+.modules-center,
 .modules-right {
-    margin-right: 6px;
-}
-
-/* Workspaces */
-#workspaces {
+    background: rgba(242, 248, 250, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    color: #18262f;
+    border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(15, 35, 45, 0.14);
     margin: 4px 0;
-    padding: 2px 4px;
-    border-radius: 10px;
-    background-color: rgba(11, 25, 48, 0.56);
-    border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
-#workspaces button {
-    padding: 0 10px;
-    margin: 0 2px;
-    border-radius: 8px;
-    color: rgba(226, 232, 240, 0.72);
-    background-color: transparent;
-    border: 1px solid transparent;
+/* Pill 1: Shortcuts trigger */
+#custom-shortcuts {
+    padding: 0 18px;
+    font-weight: 600;
+    color: #18262f;
     transition: all 160ms ease;
 }
 
-#workspaces button:hover {
-    color: #f4f7fb;
-    background-color: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.14);
+#custom-shortcuts:hover {
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #0b1930;
 }
 
-#workspaces button.active,
-#workspaces button.focused {
-    color: #f4f7fb;
+/* Pill 2: Ask Gulf AI trigger (subtle teal/gold border glow) */
+#custom-gulf-ai {
+    padding: 0 18px;
     font-weight: 600;
-    background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(212, 175, 55, 0.20));
-    border: 1px solid rgba(16, 185, 129, 0.68);
+    color: #0b1930;
+    border: 1px solid rgba(16, 185, 129, 0.58);
+    box-shadow: 0 4px 16px rgba(15, 35, 45, 0.14), 0 0 12px rgba(212, 175, 55, 0.28);
+    transition: all 160ms ease;
 }
 
-#workspaces button.urgent {
-    color: #08111f;
-    background-color: #f87171;
-    border-color: #fca5a5;
+#custom-gulf-ai:hover {
+    background: rgba(255, 255, 255, 0.90);
+    border-color: rgba(212, 175, 55, 0.82);
+    box-shadow: 0 4px 18px rgba(16, 185, 129, 0.24), 0 0 14px rgba(212, 175, 55, 0.36);
 }
 
-/* Focused window title */
-#window {
-    margin: 4px 0;
-    padding: 0 12px;
-    border-radius: 10px;
-    color: #e2e8f0;
-    background-color: rgba(11, 25, 48, 0.44);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+/* Pill 3: Center Dock capsule */
+.modules-center {
+    border-radius: 22px;
+    padding: 4px 12px;
 }
 
-window#waybar.empty #window {
-    background-color: transparent;
-    border-color: transparent;
-    padding: 0;
+/* Gulf launcher button inside center dock */
+#custom-launcher {
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f766e;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(212, 175, 55, 0.20));
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    border-radius: 14px;
+    padding: 2px 11px;
+    margin: 2px 2px;
+    transition: all 160ms ease;
+}
+
+#custom-launcher:hover {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(212, 175, 55, 0.32));
+    border-color: rgba(212, 175, 55, 0.75);
+    color: #0b1930;
+}
+
+/* Subtle vertical divider inside center dock */
+#custom-sep {
+    color: rgba(24, 38, 47, 0.24);
+    font-weight: 300;
+    padding: 0 2px;
     margin: 0;
 }
 
-/* Center clock pill */
-#clock {
-    margin: 4px 0;
+/* Pinned quick-launch dock icons (Brave & Foot) */
+#custom-app-brave,
+#custom-app-foot {
+    border-radius: 13px;
+    padding: 2px 10px;
+    margin: 2px 1px;
+    font-weight: 700;
+    transition: all 150ms ease;
+}
+
+#custom-app-brave {
+    font-size: 16px;
+    color: #c2410c;
+    background: rgba(251, 84, 43, 0.12);
+    border: 1px solid rgba(251, 84, 43, 0.24);
+}
+
+#custom-app-brave:hover {
+    background: rgba(251, 84, 43, 0.22);
+    border-color: rgba(251, 84, 43, 0.48);
+    padding-top: 0;
+    padding-bottom: 4px;
+}
+
+#custom-app-foot {
+    font-size: 13px;
+    color: #0b1930;
+    background: rgba(11, 25, 48, 0.10);
+    border: 1px solid rgba(11, 25, 48, 0.18);
+}
+
+#custom-app-foot:hover {
+    background: rgba(16, 185, 129, 0.20);
+    border-color: rgba(16, 185, 129, 0.45);
+    padding-top: 0;
+    padding-bottom: 4px;
+}
+
+/* Open windows taskbar inside center dock */
+#taskbar {
+    background: transparent;
+    padding: 0 2px;
+}
+
+#taskbar button {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 13px;
+    padding: 3px 7px;
+    margin: 2px 1px;
+    transition: all 150ms ease;
+}
+
+/* Hover lift */
+#taskbar button:hover {
+    background: rgba(255, 255, 255, 0.65);
+    border-color: rgba(255, 255, 255, 0.90);
+    padding-top: 1px;
+    padding-bottom: 5px;
+}
+
+/* Active app indicator dot/bar */
+#taskbar button.active {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.36);
+    box-shadow: inset 0 -3px 0 #10b981;
+}
+
+/* Pill 4: Right unified status capsule */
+.modules-right {
     padding: 0 14px;
-    border-radius: 10px;
-    color: #f4f7fb;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    background-color: rgba(11, 25, 48, 0.56);
-    border: 1px solid rgba(212, 175, 55, 0.42);
 }
 
-/* Right status pills */
-#language,
-#pulseaudio,
 #network,
-#battery {
+#battery,
+#language,
+#clock {
+    background: transparent;
+    color: #18262f;
+    padding: 0 8px;
     margin: 4px 0;
-    padding: 0 11px;
-    border-radius: 10px;
-    color: #f4f7fb;
-    background-color: rgba(11, 25, 48, 0.56);
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    transition: all 160ms ease;
+    border-radius: 12px;
+    transition: all 150ms ease;
 }
 
-#language:hover,
-#pulseaudio:hover,
 #network:hover,
-#battery:hover {
-    background-color: rgba(16, 185, 129, 0.18);
-    border-color: rgba(16, 185, 129, 0.48);
+#battery:hover,
+#language:hover,
+#clock:hover {
+    background: rgba(255, 255, 255, 0.56);
 }
 
-/* Keyboard layout indicator (EN / AR) */
+/* Keyboard layout badge (EN / AR) */
 #language {
-    color: #34d399;
-    font-weight: 600;
-    border-color: rgba(16, 185, 129, 0.42);
+    color: #0f766e;
+    font-weight: 700;
+    padding: 0 9px;
 }
 
 #language.ar,
 #language.ara {
-    color: #f3d06b;
-    border-color: rgba(212, 175, 55, 0.56);
-    background-color: rgba(212, 175, 55, 0.14);
+    color: #9a6b00;
 }
 
-/* Audio */
-#pulseaudio.muted {
-    color: #f87171;
-    border-color: rgba(248, 113, 113, 0.40);
+/* Clock */
+#clock {
+    color: #0b1930;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding-left: 10px;
 }
 
-/* Network */
+/* Network & Battery state colors */
 #network.disconnected {
-    color: #f87171;
-    border-color: rgba(248, 113, 113, 0.40);
+    color: #dc2626;
 }
 
-/* Battery states */
 #battery.charging,
 #battery.plugged,
 #battery.full {
-    color: #34d399;
-    border-color: rgba(16, 185, 129, 0.48);
+    color: #0f766e;
 }
 
 #battery.warning:not(.charging) {
-    color: #f3d06b;
-    border-color: rgba(212, 175, 55, 0.56);
+    color: #b45309;
 }
 
 #battery.critical:not(.charging) {
-    color: #f87171;
-    border-color: rgba(248, 113, 113, 0.64);
-    background-color: rgba(248, 113, 113, 0.16);
+    color: #dc2626;
+    font-weight: 700;
 }
