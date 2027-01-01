@@ -451,6 +451,14 @@ fn save_tasks(tasks: &[TaskItem]) {
     config::sync_greeter_meta(pending);
 }
 
+/// Immediately loads/seeds tasks and syncs privacy-safe `meta.json` (`pending_tasks` count only)
+/// to `/var/lib/gulf-os/greeter-state/meta.json` on `gulf-shell` startup.
+pub fn sync_tasks_meta_now() {
+    let tasks = load_or_seed_tasks();
+    let pending = tasks.iter().filter(|t| !t.checked).count();
+    config::sync_greeter_meta(pending);
+}
+
 /// Appends quick notes captured from `gulf-greeter` as new unchecked tasks in `tasks.json`.
 pub fn append_quick_notes(lines: &[String]) -> usize {
     let mut tasks = load_or_seed_tasks();

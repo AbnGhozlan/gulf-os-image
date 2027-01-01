@@ -64,7 +64,7 @@
 }
 
 /* ============================================================================
- * Center Column: Clock, Avatar, Interactive Gatekeeper, Input Pill
+ * Center Column: Clock, Centered Companion Halo + Bubble, Input Pill
  * ============================================================================ */
 
 .clock-time {
@@ -79,99 +79,94 @@
     font-size: 15px;
     font-weight: 500;
     letter-spacing: 0.8px;
-    color: rgba(235, 242, 250, 0.82);
+    color: rgba(235, 242, 250, 0.85);
 }
 
-.avatar-ring {
-    min-width: 84px;
-    min-height: 84px;
+.companion-halo {
+    padding: 8px;
     border-radius: 999px;
-    background-image: linear-gradient(145deg, rgba(16, 185, 129, 0.28), rgba(11, 25, 48, 0.68));
-    border: 2px solid rgba(212, 175, 55, 0.85);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
-    padding: 0;
-    transition: border-color 180ms ease, box-shadow 180ms ease;
-}
-
-.avatar-ring:hover {
-    border-color: #10b981;
-    box-shadow: 0 14px 34px rgba(16, 185, 129, 0.30);
-}
-
-.avatar-initial {
-    font-size: 32px;
-    font-weight: 700;
-    color: #f8fafc;
-}
-
-.user-name {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    color: #ffffff;
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    background-image: none;
+    background-color: rgba(11, 25, 48, 0.34);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
 }
 
 .gatekeeper-bubble {
-    padding: 8px 14px;
-    border-radius: 16px;
-    background-color: rgba(11, 25, 48, 0.52);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+    padding: 7px 14px;
+    border-radius: 999px;
+    background-image: none;
+    background-color: rgba(11, 25, 48, 0.54);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.26);
     transition: border-color 180ms ease, background-color 180ms ease;
 }
 
 .gatekeeper-bubble.bubble-error {
-    background-color: rgba(127, 29, 29, 0.48);
-    border-color: rgba(251, 113, 133, 0.58);
+    background-color: rgba(127, 29, 29, 0.54);
+    border-color: rgba(251, 113, 133, 0.65);
 }
 
 .gatekeeper-bubble.bubble-success {
-    background-color: rgba(6, 78, 59, 0.52);
-    border-color: rgba(52, 211, 153, 0.65);
+    background-color: rgba(6, 78, 59, 0.56);
+    border-color: rgba(94, 234, 212, 0.72);
 }
 
 .gatekeeper-name {
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.4px;
     color: #d4af37;
 }
 
 .gatekeeper-speech {
     font-size: 13px;
     font-weight: 500;
-    color: #f4f7fb;
+    color: #ffffff;
 }
 
 .glass-pill {
     min-width: 316px;
     padding: 6px 10px;
     border-radius: 999px;
+    background-image: none;
     background-color: rgba(11, 25, 48, 0.56);
-    border: 1px solid rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.24);
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
     transition: min-width 220ms ease, border-color 180ms ease;
 }
 
 .glass-pill.pin-mode {
     min-width: 248px;
-    border-color: rgba(16, 185, 129, 0.48);
+    border-color: rgba(94, 234, 212, 0.65);
 }
 
 .lock-icon {
-    color: rgba(212, 175, 55, 0.88);
+    color: rgba(212, 175, 55, 0.92);
     -gtk-icon-style: symbolic;
 }
 
+passwordentry.gulf-password-input,
 .gulf-password-input {
-    background: transparent;
+    background-image: none;
+    background-color: transparent;
     border: none;
     box-shadow: none;
     color: #ffffff;
     font-size: 15px;
     min-height: 36px;
     padding: 0 6px;
+}
+
+passwordentry.gulf-password-input text,
+.gulf-password-input text {
+    color: #ffffff;
+    caret-color: #5eead4;
+}
+
+passwordentry.gulf-password-input image,
+.gulf-password-input image {
+    color: rgba(255, 255, 255, 0.85);
+    -gtk-icon-style: symbolic;
 }
 
 .gulf-password-input:focus-within {
@@ -186,50 +181,75 @@
     letter-spacing: 6px;
 }
 
-.submit-btn {
+button.submit-btn {
     min-width: 36px;
     min-height: 36px;
     border-radius: 999px;
-    background-image: linear-gradient(135deg, #10b981, #059669);
-    border: 1px solid rgba(212, 175, 55, 0.50);
+    background-image: none;
+    box-shadow: none;
+    background-color: #10b981;
+    border: 1px solid rgba(94, 234, 212, 0.78);
     color: #ffffff;
     padding: 0;
-    transition: background-image 180ms ease;
+    transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-.submit-btn:hover {
-    background-image: linear-gradient(135deg, #34d399, #10b981);
+button.submit-btn image {
+    color: #ffffff;
+    -gtk-icon-style: symbolic;
+}
+
+button.submit-btn:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: #34d399;
+    border-color: #a7f3d0;
 }
 
 .mode-switcher {
     padding: 3px;
     border-radius: 999px;
-    background-color: rgba(11, 25, 48, 0.46);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background-image: none;
+    background-color: rgba(11, 25, 48, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow: 0 8px 20px rgba(0, 0, 0, 0.26);
 }
 
-.mode-btn {
-    background: transparent;
+button.mode-btn {
+    background-image: none;
+    box-shadow: none;
+    background-color: transparent;
     border: 1px solid transparent;
     border-radius: 999px;
-    color: rgba(235, 242, 250, 0.74);
+    color: rgba(255, 255, 255, 0.80);
     font-size: 12px;
     font-weight: 600;
     padding: 5px 14px;
-    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+    transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
-.mode-btn:hover {
-    color: #ffffff;
-    background-color: rgba(255, 255, 255, 0.08);
+button.mode-btn image {
+    color: rgba(255, 255, 255, 0.85);
+    -gtk-icon-style: symbolic;
 }
 
-.mode-btn.mode-btn-active {
-    background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.36), rgba(16, 185, 129, 0.18));
-    border-color: rgba(16, 185, 129, 0.65);
+button.mode-btn:hover {
+    background-image: none;
+    box-shadow: none;
     color: #ffffff;
-    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.22);
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+button.mode-btn.mode-btn-active {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(45, 212, 191, 0.36);
+    border: 1px solid rgba(94, 234, 212, 0.82);
+    color: #ffffff;
+}
+
+button.mode-btn.mode-btn-active image {
+    color: #ffffff;
 }
 
 .btn-icon {
@@ -239,11 +259,11 @@
 .status-label {
     font-size: 12.5px;
     min-height: 18px;
-    color: rgba(235, 242, 250, 0.80);
+    color: rgba(235, 242, 250, 0.82);
 }
 
 .status-label.hint-text {
-    color: rgba(212, 175, 55, 0.92);
+    color: rgba(212, 175, 55, 0.94);
 }
 
 .status-label.error-text {
@@ -261,8 +281,9 @@
 .frosted-card {
     padding: 16px 16px;
     border-radius: 22px;
-    background-color: rgba(11, 25, 48, 0.44);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    background-image: none;
+    background-color: rgba(11, 25, 48, 0.46);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.30);
 }
 
@@ -276,17 +297,17 @@
 .card-sub-badge {
     font-size: 10.5px;
     font-weight: 600;
-    color: rgba(235, 242, 250, 0.64);
+    color: rgba(235, 242, 250, 0.70);
 }
 
 .card-sep {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.14);
     min-height: 1px;
 }
 
 .weather-glyph {
     font-size: 26px;
-    color: #f8fafc;
+    color: #ffffff;
 }
 
 .weather-temp {
@@ -298,56 +319,71 @@
 .weather-cond {
     font-size: 12px;
     font-weight: 500;
-    color: rgba(235, 242, 250, 0.72);
+    color: rgba(235, 242, 250, 0.76);
 }
 
 .accent-emerald {
-    color: #10b981;
+    color: #5eead4;
     font-size: 14px;
 }
 
 .ambient-tasks-label {
     font-size: 12.5px;
     font-weight: 600;
-    color: rgba(244, 247, 251, 0.92);
+    color: rgba(255, 255, 255, 0.94);
 }
 
 .tip-role-badge {
     font-size: 11px;
     font-weight: 700;
-    color: #34d399;
+    color: #5eead4;
 }
 
 .tip-text {
     font-size: 12px;
     font-weight: 400;
-    color: rgba(235, 242, 250, 0.80);
+    color: rgba(235, 242, 250, 0.84);
 }
 
-/* Entry Mode Selector Pills */
+/* Entry Mode Selector Pills (explicitly strip Adwaita button gradient) */
 
-.entry-mode-pill {
+button.entry-mode-pill {
+    background-image: none;
+    box-shadow: none;
     padding: 8px 12px;
     border-radius: 14px;
-    background-color: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #f4f7fb;
-    transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+    background-color: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: #ffffff;
+    transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-.entry-mode-pill:hover {
-    background-color: rgba(255, 255, 255, 0.13);
-    border-color: rgba(16, 185, 129, 0.46);
+button.entry-mode-pill:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.22);
+    border-color: rgba(94, 234, 212, 0.55);
+    color: #ffffff;
 }
 
-.entry-mode-pill.active {
-    background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(15, 118, 110, 0.24));
-    border-color: rgba(16, 185, 129, 0.78);
-    box-shadow: 0 6px 16px rgba(16, 185, 129, 0.20);
+button.entry-mode-pill.active {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(45, 212, 191, 0.38);
+    border: 1px solid rgba(94, 234, 212, 0.85);
+    color: #ffffff;
+}
+
+button.entry-mode-pill.active:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(45, 212, 191, 0.48);
+    border-color: rgba(94, 234, 212, 0.95);
 }
 
 .entry-mode-icon {
     font-size: 15px;
+    color: #ffffff;
 }
 
 .entry-mode-name {
@@ -359,30 +395,38 @@
 .entry-mode-meta {
     font-size: 10.5px;
     font-weight: 600;
-    color: rgba(212, 175, 55, 0.92);
+    color: #f8e5a0;
 }
 
 /* Quick Capture Widget */
 
-.quick-note-toggle {
+button.quick-note-toggle {
+    background-image: none;
+    box-shadow: none;
     padding: 7px 12px;
     border-radius: 12px;
-    background-color: rgba(212, 175, 55, 0.14);
-    border: 1px solid rgba(212, 175, 55, 0.36);
-    color: #f8e5a0;
+    background-color: rgba(212, 175, 55, 0.22);
+    border: 1px solid rgba(212, 175, 55, 0.48);
+    color: #ffffff;
     font-size: 12px;
     font-weight: 600;
     transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-.quick-note-toggle:hover {
-    background-color: rgba(212, 175, 55, 0.24);
-    border-color: rgba(212, 175, 55, 0.65);
+button.quick-note-toggle:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(212, 175, 55, 0.34);
+    border-color: rgba(212, 175, 55, 0.78);
+    color: #ffffff;
 }
 
+entry.quick-note-entry,
 .quick-note-entry {
-    background-color: rgba(6, 13, 25, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.20);
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(6, 13, 25, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.24);
     border-radius: 12px;
     color: #ffffff;
     font-size: 12.5px;
@@ -390,14 +434,19 @@
     min-height: 32px;
 }
 
-.quick-note-entry:focus {
-    border-color: rgba(16, 185, 129, 0.72);
+entry.quick-note-entry text {
+    color: #ffffff;
+    caret-color: #5eead4;
+}
+
+entry.quick-note-entry:focus {
+    border-color: rgba(94, 234, 212, 0.80);
 }
 
 .quick-note-feedback {
     font-size: 11.5px;
     font-weight: 600;
-    color: #34d399;
+    color: #5eead4;
     padding-left: 2px;
 }
 
@@ -405,69 +454,81 @@
  * Bottom Bar: Circular Power Buttons + Compact Status Pill
  * ============================================================================ */
 
-.power-circle-btn {
-    min-width: 40px;
-    min-height: 40px;
+button.power-circle-btn {
+    background-image: none;
+    box-shadow: none;
+    min-width: 42px;
+    min-height: 42px;
     border-radius: 999px;
     padding: 0;
-    background-color: rgba(11, 25, 48, 0.50);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    color: #f4f7fb;
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+    background-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.30);
+    color: #ffffff;
     transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-.power-circle-btn:hover {
-    background-color: rgba(16, 185, 129, 0.26);
-    border-color: rgba(16, 185, 129, 0.65);
+button.power-circle-btn image {
+    color: rgba(255, 255, 255, 0.95);
+    -gtk-icon-style: symbolic;
 }
 
-.power-danger-btn:hover {
-    background-color: rgba(244, 63, 94, 0.28);
-    border-color: rgba(244, 63, 94, 0.68);
+button.power-circle-btn:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.28);
+    border-color: rgba(255, 255, 255, 0.55);
+    color: #ffffff;
 }
 
-.brand-badge {
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 2px;
-    color: rgba(212, 175, 55, 0.85);
+button.power-circle-btn.power-danger-btn:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(244, 63, 94, 0.34);
+    border-color: rgba(251, 113, 133, 0.72);
+    color: #ffffff;
 }
 
 .status-pill {
     padding: 6px 14px;
     border-radius: 999px;
-    background-color: rgba(11, 25, 48, 0.50);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    background-image: none;
+    background-color: rgba(11, 25, 48, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.20);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
 }
 
 .status-icon {
-    color: rgba(244, 247, 251, 0.88);
+    color: rgba(255, 255, 255, 0.92);
     -gtk-icon-style: symbolic;
 }
 
 .status-text {
     font-size: 12px;
     font-weight: 600;
-    color: rgba(244, 247, 251, 0.88);
+    color: rgba(255, 255, 255, 0.92);
 }
 
-.lang-switch-btn {
-    padding: 2px 9px;
+button.lang-switch-btn {
+    background-image: none;
+    box-shadow: none;
+    padding: 2px 8px;
     min-height: 24px;
+    min-width: 34px;
     border-radius: 999px;
-    background-color: rgba(16, 185, 129, 0.20);
-    border: 1px solid rgba(16, 185, 129, 0.50);
+    background-color: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.28);
     color: #ffffff;
     font-size: 11.5px;
     font-weight: 700;
     transition: background-color 150ms ease, border-color 150ms ease;
 }
 
-.lang-switch-btn:hover {
-    background-color: rgba(16, 185, 129, 0.36);
-    border-color: #34d399;
+button.lang-switch-btn:hover {
+    background-image: none;
+    box-shadow: none;
+    background-color: rgba(255, 255, 255, 0.30);
+    border-color: rgba(94, 234, 212, 0.78);
+    color: #ffffff;
 }
 
 .status-time {

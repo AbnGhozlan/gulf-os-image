@@ -106,6 +106,7 @@ impl CompanionState {
             return false;
         }
         let cfg = config::load_companion_config();
+        config::sync_greeter_companion(&cfg);
         {
             let mut inner = self.inner.borrow_mut();
             inner.config = cfg;
@@ -117,6 +118,7 @@ impl CompanionState {
 
     pub fn reload_force(&self) {
         let cfg = config::load_companion_config();
+        config::sync_greeter_companion(&cfg);
         let mtime = config::companion_config_mtime();
         let changed = {
             let mut inner = self.inner.borrow_mut();

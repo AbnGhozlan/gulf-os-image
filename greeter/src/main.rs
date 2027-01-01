@@ -386,16 +386,16 @@ fn build_ui(app: &Application) {
     left_card.append(&tip_box);
 
     // ------------------------------------------------------------------------
-    // CENTER COLUMN: Clock + Avatar + Interactive Gatekeeper + PIN/Password
+    // CENTER COLUMN: Clock + Large Centered 2D Companion Gatekeeper + PIN/Password
     // ------------------------------------------------------------------------
-    let center_col = GtkBox::new(Orientation::Vertical, 10);
+    let center_col = GtkBox::new(Orientation::Vertical, 12);
     center_col.set_halign(Align::Center);
     center_col.set_valign(Align::Center);
 
     // Clock & Date
     let clock_box = GtkBox::new(Orientation::Vertical, 2);
     clock_box.set_halign(Align::Center);
-    clock_box.set_margin_bottom(6);
+    clock_box.set_margin_bottom(4);
 
     let time_label = Label::new(Some("00:00"));
     time_label.add_css_class("clock-time");
@@ -406,38 +406,40 @@ fn build_ui(app: &Application) {
     clock_box.append(&time_label);
     clock_box.append(&date_label);
 
-    // Identity: Avatar with subtle gold border + Username
-    let avatar_btn = Button::new();
-    avatar_btn.set_halign(Align::Center);
-    avatar_btn.add_css_class("avatar-ring");
-    let avatar_label = Label::new(Some(
-        &users[0]
-            .1
-            .chars()
-            .next()
-            .unwrap_or('G')
-            .to_uppercase()
-            .to_string(),
+    // Interactive 2D Cairo Gatekeeper Companion (120x120px centered) + Speech Bubble
+    let gatekeeper_box = GtkBox::new(Orientation::Vertical, 8);
+    gatekeeper_box.set_halign(Align::Center);
+    gatekeeper_box.set_valign(Align::Center);
+
+    let bubble_col = GtkBox::new(Orientation::Horizontal, 6);
+    bubble_col.set_halign(Align::Center);
+    bubble_col.set_valign(Align::Center);
+    bubble_col.add_css_class("gatekeeper-bubble");
+
+    let comp_name_lbl = Label::new(Some(&format!("✦ {}", companion_cfg.display_name())));
+    comp_name_lbl.add_css_class("gatekeeper-name");
+    comp_name_lbl.set_valign(Align::Center);
+
+    let (init_hour, _) = current_hour_and_doy();
+    let bubble_text = Label::new(Some(
+        &TimeOfDay::from_hour(init_hour).greeting(&users[0].1, false),
     ));
-    avatar_label.add_css_class("avatar-initial");
-    avatar_btn.set_child(Some(&avatar_label));
-    if users.len() > 1 {
-        avatar_btn.set_tooltip_text(Some("Click to switch user"));
-    }
+    bubble_text.add_css_class("gatekeeper-speech");
+    bubble_text.set_valign(Align::Center);
+    bubble_text.set_wrap(true);
+    bubble_text.set_max_width_chars(28);
 
-    let username_label = Label::new(Some(&users[0].1));
-    username_label.add_css_class("user-name");
+    bubble_col.append(&comp_name_lbl);
+    bubble_col.append(&bubble_text);
 
-    // Interactive 2D Cairo Gatekeeper Companion + Speech Bubble
-    let gatekeeper_row = GtkBox::new(Orientation::Horizontal, 10);
-    gatekeeper_row.set_halign(Align::Center);
-    gatekeeper_row.set_valign(Align::Center);
-    gatekeeper_row.set_margin_top(2);
-    gatekeeper_row.set_margin_bottom(2);
+    let companion_halo = GtkBox::new(Orientation::Vertical, 0);
+    companion_halo.add_css_class("companion-halo");
+    companion_halo.set_halign(Align::Center);
+    companion_halo.set_valign(Align::Center);
 
     let companion_area = DrawingArea::new();
-    companion_area.set_content_width(86);
-    companion_area.set_content_height(92);
+    companion_area.set_content_width(120);
+    companion_area.set_content_height(120);
     {
         let cfg_c = companion_cfg.clone();
         let tick_c = gk_tick.clone();
@@ -454,30 +456,10 @@ fn build_ui(app: &Application) {
             companion::draw_gatekeeper(cr, w as f64, h as f64, &cfg_c, frame);
         });
     }
+    companion_halo.append(&companion_area);
 
-    let bubble_col = GtkBox::new(Orientation::Vertical, 2);
-    bubble_col.set_valign(Align::Center);
-    bubble_col.add_css_class("gatekeeper-bubble");
-
-    let comp_name_lbl = Label::new(Some(&format!("✦ {}", companion_cfg.display_name())));
-    comp_name_lbl.add_css_class("gatekeeper-name");
-    comp_name_lbl.set_halign(Align::Start);
-
-    let (init_hour, _) = current_hour_and_doy();
-    let bubble_text = Label::new(Some(
-        &TimeOfDay::from_hour(init_hour).greeting(&users[0].1, false),
-    ));
-    bubble_text.add_css_class("gatekeeper-speech");
-    bubble_text.set_halign(Align::Start);
-    bubble_text.set_xalign(0.0);
-    bubble_text.set_wrap(true);
-    bubble_text.set_max_width_chars(24);
-
-    bubble_col.append(&comp_name_lbl);
-    bubble_col.append(&bubble_text);
-
-    gatekeeper_row.append(&companion_area);
-    gatekeeper_row.append(&bubble_col);
+    gatekeeper_box.append(&bubble_col);
+    gatekeeper_box.append(&companion_halo);
 
     // Frosted-Glass Input Pill (Lock icon + Masked PasswordEntry + Submit button)
     let pill_box = GtkBox::new(Orientation::Horizontal, 8);
@@ -522,9 +504,7 @@ fn build_ui(app: &Application) {
     status_label.add_css_class("status-label");
 
     center_col.append(&clock_box);
-    center_col.append(&avatar_btn);
-    center_col.append(&username_label);
-    center_col.append(&gatekeeper_row);
+    center_col.append(&gatekeeper_box);
     center_col.append(&pill_box);
     center_col.append(&switcher_box);
     center_col.append(&status_label);
@@ -738,10 +718,6 @@ fn build_ui(app: &Application) {
     power_box.append(&reboot_btn);
     power_box.append(&suspend_btn);
 
-    // Bottom-center: Subtle Gulf OS wordmark
-    let brand_label = Label::new(Some("GULF OS"));
-    brand_label.add_css_class("brand-badge");
-
     // Bottom-right: Compact frosted status pill (Network, Battery %, EN/AR, HH:MM)
     let status_pill = GtkBox::new(Orientation::Horizontal, 10);
     status_pill.add_css_class("status-pill");
@@ -774,7 +750,6 @@ fn build_ui(app: &Application) {
     status_pill.append(&pill_time_label);
 
     bottom_bar.set_start_widget(Some(&power_box));
-    bottom_bar.set_center_widget(Some(&brand_label));
     bottom_bar.set_end_widget(Some(&status_pill));
 
     root.append(&columns);
@@ -1109,40 +1084,6 @@ fn build_ui(app: &Application) {
         pin_mode_btn.connect_clicked(move |_| {
             if !busy_c.get() {
                 apply(AuthMode::Pin);
-            }
-        });
-    }
-
-    // Cycle login users when clicking avatar (if multiple users exist)
-    {
-        let users_c = users.clone();
-        let idx_c = user_idx.clone();
-        let busy_c = is_busy.clone();
-        let av_lbl = avatar_label.clone();
-        let un_lbl = username_label.clone();
-        let apply = apply_mode.clone();
-        let refresh_g = refresh_idle_greeting.clone();
-        avatar_btn.connect_clicked(move |_| {
-            if !busy_c.get() && users_c.len() > 1 {
-                let next = (idx_c.get() + 1) % users_c.len();
-                idx_c.set(next);
-                let (username, display) = &users_c[next];
-                un_lbl.set_text(display);
-                av_lbl.set_text(
-                    &display
-                        .chars()
-                        .next()
-                        .unwrap_or('G')
-                        .to_uppercase()
-                        .to_string(),
-                );
-                let next_mode = if user_has_pin(username) {
-                    AuthMode::Pin
-                } else {
-                    AuthMode::Password
-                };
-                refresh_g();
-                apply(next_mode);
             }
         });
     }

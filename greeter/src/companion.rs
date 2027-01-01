@@ -99,11 +99,11 @@ pub fn draw_gatekeeper(
         return;
     }
 
-    let vw = 46.0;
+    let vw = 48.0;
     let vh = 48.0;
     let scale = (width / vw).min(height / vh);
     let ox = (width - vw * scale) / 2.0;
-    let oy = height - vh * scale;
+    let oy = (height - vh * scale) / 2.0;
 
     let t = frame.tick as f64;
     let phase = t * 0.24;
@@ -143,14 +143,14 @@ pub fn draw_gatekeeper(
     let hair_style = cfg.hair_style.trim().to_ascii_lowercase();
     let accessory = cfg.accessory.trim().to_ascii_lowercase();
 
-    let cx = 23.0;
+    let cx = 24.0;
     let head_cx = cx + head_shake_x;
-    let head_y = 21.0 + bob;
-    let body_y = 31.2 + bob * 0.55;
+    let head_y = 22.0 + bob;
+    let body_y = 32.2 + bob * 0.55;
 
     // 1. Soft grounding shadow
     let _ = cr.save();
-    cr.translate(cx, 45.2);
+    cr.translate(cx, 46.0);
     cr.scale(1.0, 0.24);
     cr.set_source_rgba(0.02, 0.06, 0.14, 0.34);
     cr.arc(0.0, 0.0, 11.0 - bob.abs() * 0.4, 0.0, 2.0 * PI);
@@ -752,6 +752,7 @@ fn draw_hair(
         );
         let _ = cr.stroke();
 
+        // Iconic black double-ring Agal
         cr.set_source_rgb(0.08, 0.10, 0.14);
         cr.set_line_width(2.0);
         cr.move_to(cx - 9.4, head_y - 7.8);
@@ -762,6 +763,19 @@ fn draw_hair(
             head_y - 10.2,
             cx + 9.4,
             head_y - 7.8,
+        );
+        let _ = cr.stroke();
+
+        cr.set_source_rgba(0.32, 0.36, 0.42, 0.55);
+        cr.set_line_width(0.7);
+        cr.move_to(cx - 8.4, head_y - 8.6);
+        cr.curve_to(
+            cx - 4.0,
+            head_y - 10.7,
+            cx + 4.0,
+            head_y - 10.7,
+            cx + 8.4,
+            head_y - 8.6,
         );
         let _ = cr.stroke();
     }

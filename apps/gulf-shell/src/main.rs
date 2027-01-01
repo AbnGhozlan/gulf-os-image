@@ -263,8 +263,11 @@ fn load_css() {
 
 fn build_shell(app: &Application) {
     load_css();
+    // Immediately load/seed configs and sync companion.json, modes.json, and meta.json
+    // to /var/lib/gulf-os/greeter-state/ (0644) right on startup.
     config::ensure_default_configs();
     let _ = modes::load_or_seed_modes();
+    widgets::sync_tasks_meta_now();
     // Read and cache MemTotal once at startup
     let _ = sysinfo::total_ram_gb();
 
