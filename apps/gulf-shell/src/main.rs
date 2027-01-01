@@ -5,6 +5,7 @@ mod companion;
 mod companion_bubble;
 mod config;
 mod desktop_entries;
+mod doctor;
 mod follow_along;
 mod ipc;
 mod launcher;
@@ -15,6 +16,7 @@ mod overlays;
 mod quicksettings;
 mod shelf;
 mod shortcuts;
+mod smart_clipboard;
 mod sysinfo;
 mod widgets;
 
@@ -47,6 +49,7 @@ thread_local! {
     static COMMAND_DISPATCHER: RefCell<Option<Rc<dyn Fn(ShellCommand)>>> = const { RefCell::new(None) };
     static NIRI_DISPATCHER: RefCell<Option<Rc<dyn Fn(niri::NiriSnapshot)>>> = const { RefCell::new(None) };
     static SELECTION_DISPATCHER: RefCell<Option<Rc<dyn Fn(String)>>> = const { RefCell::new(None) };
+    static CLIPBOARD_DISPATCHER: RefCell<Option<Rc<dyn Fn(smart_clipboard::ClipboardSuggestion)>>> = const { RefCell::new(None) };
 }
 
 struct ShellController {
@@ -58,7 +61,7 @@ struct ShellController {
     ai_bar: AiBarOverlay,
     osd: OsdPill,
     follow_pill: FollowAlongPill,
-    _companion_bubble: CompanionBubble,
+    companion_bubble: CompanionBubble,
     active_overlay: RefCell<Option<OverlayKind>>,
 }
 
@@ -129,12 +132,49 @@ impl ShellController {
         self.ai_bar.open_follow_along_with_action(text, action);
     }
 
+    fn open_chat_with_prompt(
+        &self,
+        display_user_msg: String,
+        llm_prompt: String,
+        action_tag: Option<&'static str>,
+    ) {
+        self.follow_pill.hide_immediate();
+        let current = *self.active_overlay.borrow();
+        if let Some(prev) = current {
+            if !matches!(prev, OverlayKind::Ai | OverlayKind::FollowAlong) {
+                self.close_overlay_immediate(prev);
+            }
+        }
+        *self.active_overlay.borrow_mut() = Some(OverlayKind::Ai);
+        self.shelf.set_active_overlay(Some(OverlayKind::Ai));
+        self.ai_bar
+            .open_and_send_prompt(display_user_msg, llm_prompt, action_tag);
+    }
+
     fn handle_text_selection(&self, text: String) {
         // Never show the floating selection pill when Gulf AI overlay is open/focused
         if self.ai_bar.is_open() {
             return;
         }
         self.follow_pill.show_for_selection(text);
+    }
+
+    fn handle_clipboard_suggestion(
+        self: &Rc<Self>,
+        suggestion: smart_clipboard::ClipboardSuggestion,
+    ) {
+        // Ignore copies made while Gulf AI overlay is open/focused
+        if self.ai_bar.is_open() {
+            return;
+        }
+        let ctrl = self.clone();
+        let display_msg = suggestion.display_user_msg;
+        let prompt = suggestion.prompt;
+        let tag = suggestion.action_tag;
+        self.companion_bubble
+            .show_clickable(suggestion.bubble_label, 4000, move || {
+                ctrl.open_chat_with_prompt(display_msg.clone(), prompt.clone(), Some(tag));
+            });
     }
 
     fn clear_if_active(&self, kind: OverlayKind) {
@@ -223,7 +263,7 @@ fn handle_cli_args() -> Option<ExitCode> {
         "--replace" => {
             if ipc::is_instance_running() {
                 let _ = ipc::send_command(ShellCommand::Quit);
-                for _ in 0..20 {
+                for _ in 0..40 {
                     if !ipc::is_instance_running() {
                         break;
                     }
@@ -350,6 +390,8 @@ fn build_shell(app: &Application) {
         )
     };
 
+    let tasks_widget = widgets::build_desktop_widgets(app, companion_state.clone());
+
     let ai_bar = {
         let ctrl_slot = controller_slot.clone();
         let osd_c = osd.clone();
@@ -357,6 +399,7 @@ fn build_shell(app: &Application) {
         AiBarOverlay::new(
             app,
             companion_state.clone(),
+            tasks_widget.clone(),
             move |kind| {
                 osd_c.show(kind);
             },
@@ -371,8 +414,6 @@ fn build_shell(app: &Application) {
         )
     };
 
-    let tasks_widget = widgets::build_desktop_widgets(app, companion_state.clone());
-
     let controller = Rc::new(ShellController {
         app: app.clone(),
         shelf: shelf.clone(),
@@ -382,7 +423,7 @@ fn build_shell(app: &Application) {
         ai_bar: ai_bar.clone(),
         osd,
         follow_pill,
-        _companion_bubble: companion_bubble,
+        companion_bubble,
         active_overlay: RefCell::new(None),
     });
 
@@ -404,7 +445,7 @@ fn build_shell(app: &Application) {
                     .find(|m| m.id.eq_ignore_ascii_case(mode_id))
                     .or_else(|| all_modes.first())
                 {
-                    modes::apply_entry_mode(selected, &comp_boot, &ai_boot);
+                    let _ = modes::apply_entry_mode(selected, &comp_boot, &ai_boot);
                     showed_mode_bubble = true;
                 }
             }
@@ -454,6 +495,13 @@ fn build_shell(app: &Application) {
         *slot.borrow_mut() = Some(Rc::new(move |text| ctrl.handle_text_selection(text)));
     });
 
+    CLIPBOARD_DISPATCHER.with(|slot| {
+        let ctrl = controller.clone();
+        *slot.borrow_mut() = Some(Rc::new(move |suggestion| {
+            ctrl.handle_clipboard_suggestion(suggestion)
+        }));
+    });
+
     // Start Unix socket IPC listener (0% CPU when idle)
     ipc::start_listener(|cmd| {
         glib::MainContext::default().invoke(move || {
@@ -482,6 +530,17 @@ fn build_shell(app: &Application) {
             SELECTION_DISPATCHER.with(|slot| {
                 if let Some(cb) = slot.borrow().as_ref() {
                     cb(text);
+                }
+            });
+        });
+    });
+
+    // Start event-driven clipboard watcher for Smart Clipboard companion suggestions (0% CPU idle)
+    smart_clipboard::start_clipboard_watcher(|suggestion| {
+        glib::MainContext::default().invoke(move || {
+            CLIPBOARD_DISPATCHER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(suggestion);
                 }
             });
         });

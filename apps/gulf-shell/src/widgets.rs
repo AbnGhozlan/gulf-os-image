@@ -429,9 +429,7 @@ fn load_or_seed_tasks() -> Vec<TaskItem> {
     let path = tasks_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(items) = serde_json::from_str::<Vec<TaskItem>>(&raw) {
-            if !items.is_empty() {
-                return items;
-            }
+            return items;
         }
     }
     let seeded = default_tasks();
@@ -449,6 +447,92 @@ fn save_tasks(tasks: &[TaskItem]) {
     }
     let pending = tasks.iter().filter(|t| !t.checked).count();
     config::sync_greeter_meta(pending);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompleteTaskResult {
+    Completed { title: String, remaining: usize },
+    AlreadyDone { title: String },
+    NotFound,
+}
+
+/// Appends a new unchecked task to `tasks.json`, syncs `meta.json`, and returns `(title, pending_count)`.
+pub fn add_task(raw_title: &str) -> Option<(String, usize)> {
+    let title = raw_title.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let mut tasks = load_or_seed_tasks();
+    tasks.push(TaskItem {
+        title: title.clone(),
+        checked: false,
+    });
+    save_tasks(&tasks);
+    let pending = tasks.iter().filter(|t| !t.checked).count();
+    Some((title, pending))
+}
+
+/// Marks the best matching task (by keyword, case-insensitive) as completed,
+/// saves `tasks.json`, and syncs `meta.json`.
+pub fn complete_task_by_keyword(raw_keyword: &str) -> CompleteTaskResult {
+    let needle = raw_keyword.trim().to_lowercase();
+    if needle.is_empty() {
+        return CompleteTaskResult::NotFound;
+    }
+    let mut tasks = load_or_seed_tasks();
+
+    // Prefer an unchecked exact match, then unchecked substring match
+    let target_idx = tasks
+        .iter()
+        .position(|t| !t.checked && t.title.trim().to_lowercase() == needle)
+        .or_else(|| {
+            tasks
+                .iter()
+                .position(|t| !t.checked && t.title.to_lowercase().contains(&needle))
+        });
+
+    if let Some(idx) = target_idx {
+        tasks[idx].checked = true;
+        let title = tasks[idx].title.clone();
+        save_tasks(&tasks);
+        let remaining = tasks.iter().filter(|t| !t.checked).count();
+        return CompleteTaskResult::Completed { title, remaining };
+    }
+
+    // Check if it already exists and is completed
+    if let Some(existing) = tasks.iter().find(|t| {
+        t.title.trim().to_lowercase() == needle || t.title.to_lowercase().contains(&needle)
+    }) {
+        return CompleteTaskResult::AlreadyDone {
+            title: existing.title.clone(),
+        };
+    }
+
+    CompleteTaskResult::NotFound
+}
+
+/// Removes the best matching task (by keyword, case-insensitive),
+/// saves `tasks.json`, and syncs `meta.json`.
+pub fn remove_task_by_keyword(raw_keyword: &str) -> Option<(String, usize)> {
+    let needle = raw_keyword.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut tasks = load_or_seed_tasks();
+
+    let target_idx = tasks
+        .iter()
+        .position(|t| t.title.trim().to_lowercase() == needle)
+        .or_else(|| {
+            tasks
+                .iter()
+                .position(|t| t.title.to_lowercase().contains(&needle))
+        })?;
+
+    let removed = tasks.remove(target_idx);
+    save_tasks(&tasks);
+    let pending = tasks.iter().filter(|t| !t.checked).count();
+    Some((removed.title, pending))
 }
 
 /// Immediately loads/seeds tasks and syncs privacy-safe `meta.json` (`pending_tasks` count only)

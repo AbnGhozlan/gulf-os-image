@@ -60,6 +60,9 @@ pub enum DesktopCommand {
     SwitchLanguage,
     Lock,
     Timer { minutes: u32, label: Option<String> },
+    TaskAdd(String),
+    TaskComplete(String),
+    TaskRemove(String),
 }
 
 fn normalize_arabic_digits(input: &str) -> String {
@@ -180,6 +183,106 @@ fn parse_timer_command(cleaned: &str) -> Option<DesktopCommand> {
     })
 }
 
+fn strip_prefix_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_ascii() {
+        let len = prefix.len();
+        if input.len() >= len
+            && input.is_char_boundary(len)
+            && input[..len].eq_ignore_ascii_case(prefix)
+        {
+            return Some(&input[len..]);
+        }
+        None
+    } else {
+        input.strip_prefix(prefix)
+    }
+}
+
+fn clean_task_arg(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches([':', '-', '—', '–'])
+        .trim()
+        .to_string()
+}
+
+fn parse_task_command(cleaned: &str) -> Option<DesktopCommand> {
+    if cleaned.contains('?') || cleaned.contains('؟') {
+        return None;
+    }
+
+    // 1. Add task (EN & AR)
+    for prefix in [
+        "add task ",
+        "new task ",
+        "create task ",
+        "remind me to ",
+        "ضيف مهمة ",
+        "ضيف مهمه ",
+        "أضف مهمة ",
+        "أضف مهمه ",
+        "اضف مهمة ",
+        "اضف مهمه ",
+        "فكرني ",
+        "ذكرني ",
+    ] {
+        if let Some(rest) = strip_prefix_ci(cleaned, prefix) {
+            let text = clean_task_arg(rest);
+            if !text.is_empty() {
+                return Some(DesktopCommand::TaskAdd(text));
+            }
+        }
+    }
+
+    // 2. Remove task (EN & AR)
+    for prefix in [
+        "delete task ",
+        "remove task ",
+        "del task ",
+        "rm task ",
+        "احذف مهمة ",
+        "احذف مهمه ",
+        "امسح مهمة ",
+        "امسح مهمه ",
+        "حذف مهمة ",
+        "حذف مهمه ",
+    ] {
+        if let Some(rest) = strip_prefix_ci(cleaned, prefix) {
+            let keyword = clean_task_arg(rest);
+            if !keyword.is_empty() {
+                return Some(DesktopCommand::TaskRemove(keyword));
+            }
+        }
+    }
+
+    // 3. Complete task (EN & AR) — keep concise so normal sentences don't misfire
+    if cleaned.split_whitespace().count() <= 8 {
+        for prefix in [
+            "complete task ",
+            "finish task ",
+            "done with ",
+            "done ",
+            "complete ",
+            "خلصت مهمة ",
+            "خلصت مهمه ",
+            "خلصت من ",
+            "خلصت ",
+            "أنهيت مهمة ",
+            "انهيت مهمة ",
+            "أنهيت ",
+            "انهيت ",
+        ] {
+            if let Some(rest) = strip_prefix_ci(cleaned, prefix) {
+                let keyword = clean_task_arg(rest);
+                if !keyword.is_empty() {
+                    return Some(DesktopCommand::TaskComplete(keyword));
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Parses local desktop commands in English and Arabic before sending to an LLM.
 /// Keeps matching concise so regular AI questions are not hijacked.
 pub fn parse_desktop_command(raw: &str) -> Option<DesktopCommand> {
@@ -195,6 +298,11 @@ pub fn parse_desktop_command(raw: &str) -> Option<DesktopCommand> {
         if let Some(cmd) = parse_timer_command(cleaned) {
             return Some(cmd);
         }
+    }
+
+    // 0.5. Direct Tasks widget control (Add / Complete / Remove in EN & AR)
+    if let Some(cmd) = parse_task_command(cleaned) {
+        return Some(cmd);
     }
 
     // 1. Lock screen

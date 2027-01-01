@@ -134,6 +134,25 @@ popover.companion-popover > contents {
     border-radius: 14px 14px 14px 4px;
     padding: 6px 12px;
     box-shadow: 0 6px 20px rgba(15, 35, 45, 0.16);
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.companion-speech-bubble.companion-bubble-clickable {
+    background-color: rgba(245, 252, 250, 0.95);
+    border-color: rgba(16, 185, 129, 0.52);
+    box-shadow: 0 6px 22px rgba(15, 118, 110, 0.20);
+}
+
+.companion-speech-bubble.companion-bubble-clickable:hover {
+    background-color: rgba(255, 255, 255, 0.98);
+    border-color: #10b981;
+    transform: translateY(-1px);
+}
+
+.companion-speech-sparkle {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f766e;
 }
 
 .companion-speech-text {
@@ -748,6 +767,120 @@ popover.companion-popover > contents {
 
 .ai-msg-text.ai-response-error {
     color: #991b1b;
+}
+
+/* Gulf OS Doctor Diagnostic Card (Light Frosted-Glass inside AI Chat) */
+
+.doctor-card {
+    background-color: rgba(245, 250, 252, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-radius: 16px;
+    padding: 10px 12px;
+    box-shadow: 0 4px 16px rgba(15, 35, 45, 0.10);
+}
+
+.doctor-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #0b1930;
+}
+
+.doctor-status-pill {
+    border-radius: 999px;
+    padding: 1px 9px;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+
+.doctor-status-pill.doctor-status-ok {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.44);
+    color: #0f766e;
+}
+
+.doctor-status-pill.doctor-status-warn {
+    background-color: rgba(212, 175, 55, 0.18);
+    border: 1px solid rgba(212, 175, 55, 0.50);
+    color: #7c5200;
+}
+
+.doctor-status-pill.doctor-status-alert {
+    background-color: rgba(220, 38, 38, 0.12);
+    border: 1px solid rgba(220, 38, 38, 0.40);
+    color: #b91c1c;
+}
+
+.doctor-metrics-list {
+    background-color: rgba(255, 255, 255, 0.58);
+    border: 1px solid rgba(15, 35, 45, 0.08);
+    border-radius: 12px;
+    padding: 8px 10px;
+}
+
+.doctor-dot {
+    font-size: 10px;
+    margin-top: 2px;
+}
+
+.doctor-dot.doctor-status-ok {
+    color: #10b981;
+}
+
+.doctor-dot.doctor-status-warn {
+    color: #d4af37;
+}
+
+.doctor-dot.doctor-status-alert {
+    color: #dc2626;
+}
+
+.doctor-row-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0b1930;
+}
+
+.doctor-row-sub {
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(24, 38, 47, 0.72);
+}
+
+.doctor-actions-row {
+    margin-top: 2px;
+}
+
+.doctor-action-btn {
+    background-color: rgba(255, 255, 255, 0.78);
+    border: 1px solid rgba(16, 185, 129, 0.36);
+    border-radius: 999px;
+    padding: 3px 11px;
+    min-height: 26px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0b1930;
+    box-shadow: none;
+    transition: all 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.doctor-action-btn:hover {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: #10b981;
+    color: #0b1930;
+    transform: translateY(-1px);
+}
+
+.doctor-action-btn.doctor-action-reload {
+    border-color: rgba(212, 175, 55, 0.48);
+}
+
+.doctor-action-btn.doctor-action-reload:hover {
+    background-color: rgba(212, 175, 55, 0.18);
+    border-color: #d4af37;
+}
+
+.doctor-action-btn:disabled {
+    opacity: 0.60;
 }
 
 .ai-input-row {

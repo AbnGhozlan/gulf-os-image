@@ -1,4 +1,5 @@
 use crate::config;
+use crate::doctor::DoctorReport;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +10,7 @@ static THREAD_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatMessage {
     #[serde(default)]
-    pub role: String, // "user" | "assistant" | "system"
+    pub role: String, // "user" | "assistant" | "system" | "doctor"
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -18,6 +19,8 @@ pub struct ChatMessage {
     pub is_error: bool,
     #[serde(default)]
     pub timestamp: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<DoctorReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
