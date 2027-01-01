@@ -1,4 +1,5 @@
-use crate::ai_engine::{self, AiResponse, DesktopCommand, FollowAlongAction};
+use crate::ai_engine::{self, AiResponse, ChatTurn, DesktopCommand, FollowAlongAction};
+use crate::chat_history::{self, ChatMessage, ChatStore, ChatThread};
 use crate::companion::{self, CompanionMood, CompanionState};
 use crate::config::{self, AiConfig, AiProvider, CompanionConfig};
 use crate::ipc::OsdKind;
@@ -8,7 +9,8 @@ use crate::sysinfo;
 use gtk::prelude::*;
 use gtk::{
     glib, pango, Align, Application, Box as GtkBox, Button, CheckButton, DrawingArea, Entry, Label,
-    Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow,
+    Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, Stack,
+    StackTransitionType,
 };
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
@@ -30,11 +32,15 @@ const HAIR_COLOR_PRESETS: &[(&str, &str)] = &[
     ("Gold", "#d4af37"),
 ];
 
+const MAX_HISTORY_TURNS: usize = 10;
+
 #[derive(Clone)]
 struct StudioControls {
-    revealer: Revealer,
+    panel: GtkBox,
     preview_area: DrawingArea,
     preview_name: Label,
+    level_badge: Label,
+    xp_label: Label,
     name_entry: Entry,
     visible_check: CheckButton,
     syncing: Rc<Cell<bool>>,
@@ -44,22 +50,28 @@ struct StudioControls {
 #[derive(Clone)]
 pub struct AiBarOverlay {
     pub host: OverlayHost,
-    card: GtkBox,
+    stack: Stack,
+    tab_chat_btn: Button,
+    tab_chats_btn: Button,
+    tab_studio_btn: Button,
+    header_badge: Label,
     entry: Entry,
     send_btn: Button,
-    provider_btn: Button,
-    customize_btn: Button,
+    online_btn: Button,
+    offline_btn: Button,
+    can_run_offline: bool,
     toast_revealer: Revealer,
     toast_label: Label,
     toast_gen: Rc<Cell<u64>>,
     selection_box: GtkBox,
     selection_label: Label,
     grabbed_text: Rc<RefCell<Option<String>>>,
-    response_revealer: Revealer,
-    response_header_label: Label,
-    response_label: Label,
-    copy_btn: Button,
-    last_response_text: Rc<RefCell<String>>,
+    messages_box: GtkBox,
+    messages_scroll: ScrolledWindow,
+    chats_list_box: GtkBox,
+    chat_store: Rc<RefCell<ChatStore>>,
+    current_thread: Rc<RefCell<ChatThread>>,
+    thinking_text: Rc<RefCell<Option<String>>>,
     request_gen: Rc<Cell<u64>>,
     ai_config: Rc<RefCell<AiConfig>>,
     companion: CompanionState,
@@ -84,74 +96,93 @@ impl AiBarOverlay {
         let on_osd = Rc::new(on_osd);
         let on_language_switched = Rc::new(on_language_switched);
 
-        let initial_ai_cfg = config::load_ai_config();
+        // Check MemTotal from /proc/meminfo once at startup (cached via OnceLock)
+        let can_run_offline = sysinfo::can_run_local_ollama();
+
+        let mut initial_ai_cfg = config::load_ai_config();
+        if initial_ai_cfg.active_provider() == AiProvider::Ollama && !can_run_offline {
+            let fallback = initial_ai_cfg.preferred_cloud_provider();
+            initial_ai_cfg.set_provider(fallback);
+            config::save_ai_config(&initial_ai_cfg);
+        }
         let ai_config = Rc::new(RefCell::new(initial_ai_cfg));
 
-        let card = GtkBox::new(Orientation::Vertical, 8);
+        let loaded_store = chat_history::load_chats();
+        let initial_thread = loaded_store
+            .threads
+            .first()
+            .cloned()
+            .unwrap_or_else(new_empty_thread);
+
+        let card = GtkBox::new(Orientation::Vertical, 10);
         card.add_css_class("glass-pill-card");
         card.add_css_class("ai-pill-card");
-        card.set_width_request(560);
+        card.add_css_class("ai-expanded");
+        card.set_width_request(580);
 
         // ====================================================================
-        // 1. Expandable Response Card (Revealer, SlideUp)
+        // Top Header: Segmented Tab Bar (Chat | Chats | Studio) + Badge + New
         // ====================================================================
-        let response_revealer = Revealer::new();
-        response_revealer.set_transition_type(RevealerTransitionType::SlideUp);
-        response_revealer.set_transition_duration(180);
-        response_revealer.set_reveal_child(false);
+        let header_row = GtkBox::new(Orientation::Horizontal, 8);
+        header_row.set_valign(Align::Center);
+        header_row.set_hexpand(true);
 
-        let response_box = GtkBox::new(Orientation::Vertical, 6);
-        response_box.add_css_class("ai-response-card");
+        let tab_bar = GtkBox::new(Orientation::Horizontal, 2);
+        tab_bar.add_css_class("ai-tab-bar");
 
-        let resp_header = GtkBox::new(Orientation::Horizontal, 8);
-        resp_header.set_valign(Align::Center);
+        let tab_chat_btn = Button::with_label("Chat");
+        tab_chat_btn.add_css_class("ai-tab-btn");
+        tab_chat_btn.add_css_class("active");
 
-        let response_header_label = Label::new(Some("✦ Noor • Gemini"));
-        response_header_label.add_css_class("ai-response-header");
-        response_header_label.set_halign(Align::Start);
-        response_header_label.set_hexpand(true);
+        let tab_chats_btn = Button::with_label("Chats");
+        tab_chats_btn.add_css_class("ai-tab-btn");
 
-        let copy_btn = Button::with_label("Copy");
-        copy_btn.add_css_class("ai-mini-btn");
-        copy_btn.set_tooltip_text(Some("Copy reply to clipboard (wl-copy)"));
+        let tab_studio_btn = Button::with_label("Studio");
+        tab_studio_btn.add_css_class("ai-tab-btn");
 
-        let clear_btn = Button::with_label("Clear");
-        clear_btn.add_css_class("ai-mini-btn");
-        clear_btn.set_tooltip_text(Some("Clear response"));
+        tab_bar.append(&tab_chat_btn);
+        tab_bar.append(&tab_chats_btn);
+        tab_bar.append(&tab_studio_btn);
 
-        resp_header.append(&response_header_label);
-        resp_header.append(&copy_btn);
-        resp_header.append(&clear_btn);
+        let header_badge = Label::new(None);
+        header_badge.add_css_class("ai-header-badge");
+        header_badge.set_hexpand(true);
+        header_badge.set_halign(Align::Center);
+        header_badge.set_ellipsize(pango::EllipsizeMode::End);
 
-        let response_label = Label::new(None);
-        response_label.add_css_class("ai-response-text");
-        response_label.set_selectable(true);
-        response_label.set_wrap(true);
-        response_label.set_wrap_mode(pango::WrapMode::WordChar);
-        response_label.set_xalign(0.0);
-        response_label.set_yalign(0.0);
-        response_label.set_halign(Align::Fill);
+        let new_chat_btn = Button::with_label("+ New");
+        new_chat_btn.add_css_class("ai-new-chat-btn");
+        new_chat_btn.set_tooltip_text(Some("Start a fresh conversation"));
 
-        let response_scroll = ScrolledWindow::new();
-        response_scroll.add_css_class("ai-response-scroll");
-        response_scroll.set_hscrollbar_policy(PolicyType::Never);
-        response_scroll.set_vscrollbar_policy(PolicyType::Automatic);
-        response_scroll.set_propagate_natural_height(true);
-        response_scroll.set_max_content_height(260);
-        response_scroll.set_child(Some(&response_label));
-
-        response_box.append(&resp_header);
-        response_box.append(&response_scroll);
-        response_revealer.set_child(Some(&response_box));
+        header_row.append(&tab_bar);
+        header_row.append(&header_badge);
+        header_row.append(&new_chat_btn);
 
         // ====================================================================
-        // 2. Inline Frosted-Glass Companion Studio (Revealer, SlideUp)
+        // Stack: Page 1 (Chat), Page 2 (Chats), Page 3 (Studio)
         // ====================================================================
-        let studio = build_companion_studio(companion.clone());
+        let stack = Stack::new();
+        stack.set_transition_type(StackTransitionType::Crossfade);
+        stack.set_transition_duration(150);
+        stack.set_vhomogeneous(false);
 
-        // ====================================================================
-        // 3. Toast / 8 GB RAM Guard Hint Banner
-        // ====================================================================
+        // --- Page 1: Chat ---
+        let chat_page = GtkBox::new(Orientation::Vertical, 8);
+
+        let messages_box = GtkBox::new(Orientation::Vertical, 8);
+        messages_box.add_css_class("ai-messages-list");
+        messages_box.set_valign(Align::Start);
+
+        let messages_scroll = ScrolledWindow::new();
+        messages_scroll.add_css_class("ai-chat-scroll");
+        messages_scroll.set_hscrollbar_policy(PolicyType::Never);
+        messages_scroll.set_vscrollbar_policy(PolicyType::Automatic);
+        messages_scroll.set_min_content_height(170);
+        messages_scroll.set_max_content_height(300);
+        messages_scroll.set_propagate_natural_height(true);
+        messages_scroll.set_child(Some(&messages_box));
+
+        // Toast / Hint Banner (shown ONLY on explicit user triggers, never on startup for online)
         let toast_revealer = Revealer::new();
         toast_revealer.set_transition_type(RevealerTransitionType::SlideUp);
         toast_revealer.set_transition_duration(150);
@@ -164,9 +195,7 @@ impl AiBarOverlay {
         toast_label.set_wrap(true);
         toast_revealer.set_child(Some(&toast_label));
 
-        // ====================================================================
-        // 4. FollowAlong Grabbed Selection Chip
-        // ====================================================================
+        // FollowAlong Grabbed Selection Chip
         let selection_box = GtkBox::new(Orientation::Horizontal, 6);
         selection_box.add_css_class("ai-selection-chip");
         selection_box.set_valign(Align::Center);
@@ -186,20 +215,38 @@ impl AiBarOverlay {
         selection_box.append(&selection_label);
         selection_box.append(&selection_clear_btn);
 
-        // ====================================================================
-        // 5. Compact Control Bar: Provider Switcher + FollowAlong + Customize
-        // ====================================================================
+        // Compact Control Bar: 2-Pill Provider Switcher + FollowAlong Chips
         let toolbar_row = GtkBox::new(Orientation::Horizontal, 6);
         toolbar_row.set_valign(Align::Center);
         toolbar_row.set_hexpand(true);
 
-        let provider_btn = Button::with_label("✦ Gemini");
-        provider_btn.add_css_class("ai-provider-pill");
-        provider_btn.set_tooltip_text(Some("Click to switch AI provider (Gemini → Groq → Ollama)"));
+        let provider_group = GtkBox::new(Orientation::Horizontal, 4);
+        provider_group.add_css_class("ai-provider-group");
+
+        let online_btn = Button::with_label("Gulf AI Online");
+        online_btn.add_css_class("ai-provider-pill");
+        online_btn.set_tooltip_text(Some("Use Gulf AI Online (cloud)"));
+
+        let offline_label = if can_run_offline {
+            "Gulf AI Offline"
+        } else {
+            "Gulf AI Offline 🔒"
+        };
+        let offline_btn = Button::with_label(offline_label);
+        offline_btn.add_css_class("ai-provider-pill");
+        if can_run_offline {
+            offline_btn.set_tooltip_text(Some("Use Gulf AI Offline (local model)"));
+        } else {
+            offline_btn.add_css_class("provider-locked");
+            offline_btn.set_tooltip_text(Some("Gulf AI Offline requires ≥8 GB RAM"));
+        }
+
+        provider_group.append(&online_btn);
+        provider_group.append(&offline_btn);
 
         let follow_bar = GtkBox::new(Orientation::Horizontal, 4);
         follow_bar.set_hexpand(true);
-        follow_bar.set_halign(Align::Center);
+        follow_bar.set_halign(Align::End);
 
         let btn_translate = make_follow_btn("Translate");
         btn_translate.set_tooltip_text(Some("Translate selected/copied text (AR ↔ EN)"));
@@ -215,17 +262,10 @@ impl AiBarOverlay {
         follow_bar.append(&btn_explain);
         follow_bar.append(&btn_rewrite);
 
-        let customize_btn = Button::with_label("🎭 Studio");
-        customize_btn.add_css_class("ai-customize-btn");
-        customize_btn.set_tooltip_text(Some("Customize Companion appearance & RPG persona"));
-
-        toolbar_row.append(&provider_btn);
+        toolbar_row.append(&provider_group);
         toolbar_row.append(&follow_bar);
-        toolbar_row.append(&customize_btn);
 
-        // ====================================================================
-        // 6. Bottom Prompt Input Row
-        // ====================================================================
+        // Prompt Input Row
         let input_row = GtkBox::new(Orientation::Horizontal, 10);
         input_row.add_css_class("ai-input-row");
         input_row.set_hexpand(true);
@@ -246,12 +286,50 @@ impl AiBarOverlay {
         input_row.append(&entry);
         input_row.append(&send_btn);
 
-        card.append(&response_revealer);
-        card.append(&studio.revealer);
-        card.append(&toast_revealer);
-        card.append(&selection_box);
-        card.append(&toolbar_row);
-        card.append(&input_row);
+        chat_page.append(&messages_scroll);
+        chat_page.append(&toast_revealer);
+        chat_page.append(&selection_box);
+        chat_page.append(&toolbar_row);
+        chat_page.append(&input_row);
+
+        // --- Page 2: Chats History ---
+        let chats_page = GtkBox::new(Orientation::Vertical, 8);
+        let chats_header = GtkBox::new(Orientation::Horizontal, 8);
+        chats_header.set_valign(Align::Center);
+
+        let chats_title = Label::new(Some("Conversation History"));
+        chats_title.add_css_class("panel-header-title");
+        chats_title.set_halign(Align::Start);
+        chats_title.set_hexpand(true);
+
+        let chats_new_btn = Button::with_label("+ New Chat");
+        chats_new_btn.add_css_class("ai-new-chat-btn");
+
+        chats_header.append(&chats_title);
+        chats_header.append(&chats_new_btn);
+
+        let chats_list_box = GtkBox::new(Orientation::Vertical, 6);
+        let chats_scroll = ScrolledWindow::new();
+        chats_scroll.add_css_class("ai-chat-scroll");
+        chats_scroll.set_hscrollbar_policy(PolicyType::Never);
+        chats_scroll.set_vscrollbar_policy(PolicyType::Automatic);
+        chats_scroll.set_min_content_height(260);
+        chats_scroll.set_max_content_height(330);
+        chats_scroll.set_child(Some(&chats_list_box));
+
+        chats_page.append(&chats_header);
+        chats_page.append(&chats_scroll);
+
+        // --- Page 3: Companion Studio ---
+        let studio = build_companion_studio(companion.clone());
+
+        stack.add_named(&chat_page, Some("chat"));
+        stack.add_named(&chats_page, Some("chats"));
+        stack.add_named(&studio.panel, Some("studio"));
+        stack.set_visible_child_name("chat");
+
+        card.append(&header_row);
+        card.append(&stack);
 
         let host = OverlayHost::new(
             app,
@@ -263,22 +341,28 @@ impl AiBarOverlay {
 
         let overlay = Self {
             host,
-            card: card.clone(),
+            stack: stack.clone(),
+            tab_chat_btn: tab_chat_btn.clone(),
+            tab_chats_btn: tab_chats_btn.clone(),
+            tab_studio_btn: tab_studio_btn.clone(),
+            header_badge,
             entry: entry.clone(),
             send_btn: send_btn.clone(),
-            provider_btn: provider_btn.clone(),
-            customize_btn: customize_btn.clone(),
+            online_btn: online_btn.clone(),
+            offline_btn: offline_btn.clone(),
+            can_run_offline,
             toast_revealer,
             toast_label,
             toast_gen: Rc::new(Cell::new(0)),
             selection_box,
             selection_label,
             grabbed_text: Rc::new(RefCell::new(None)),
-            response_revealer,
-            response_header_label,
-            response_label,
-            copy_btn: copy_btn.clone(),
-            last_response_text: Rc::new(RefCell::new(String::new())),
+            messages_box,
+            messages_scroll,
+            chats_list_box,
+            chat_store: Rc::new(RefCell::new(loaded_store)),
+            current_thread: Rc::new(RefCell::new(initial_thread)),
+            thinking_text: Rc::new(RefCell::new(None)),
             request_gen: Rc::new(Cell::new(0)),
             ai_config,
             companion: companion.clone(),
@@ -287,8 +371,10 @@ impl AiBarOverlay {
             on_language_switched,
         };
 
-        overlay.refresh_provider_badge();
+        overlay.refresh_provider_ui();
         overlay.refresh_placeholder();
+        overlay.render_chat_feed();
+        overlay.render_chats_list();
 
         // Register safe main-thread dispatcher for async std::thread AI replies
         AI_REPLY_DISPATCHER.with(|slot| {
@@ -298,27 +384,59 @@ impl AiBarOverlay {
             }));
         });
 
-        // Keep Studio preview & placeholder synced when companion changes
+        // Keep Studio preview, badge, and placeholder synced when companion changes (including XP/Lv)
         {
             let ov = overlay.clone();
             companion.subscribe(move || {
                 ov.refresh_placeholder();
-                if ov.studio.revealer.reveals_child() {
-                    ov.studio.preview_area.queue_draw();
-                }
+                ov.refresh_header_badge();
+                ov.sync_studio_from_config();
             });
         }
 
-        // Animate Studio preview gently while Studio panel is revealed
+        // Animate Studio preview gently only while overlay is open on Studio tab
         {
-            let studio_rev = studio.revealer.clone();
-            let studio_area = studio.preview_area.clone();
+            let ov = overlay.clone();
             glib::timeout_add_local(Duration::from_millis(80), move || {
-                if studio_rev.reveals_child() {
-                    studio_area.queue_draw();
+                if ov.host.is_open() && ov.stack.visible_child_name().as_deref() == Some("studio") {
+                    ov.studio.preview_area.queue_draw();
                 }
                 glib::ControlFlow::Continue
             });
+        }
+
+        // Tab switching
+        {
+            let ov = overlay.clone();
+            tab_chat_btn.connect_clicked(move |_| ov.switch_tab("chat"));
+        }
+        {
+            let ov = overlay.clone();
+            tab_chats_btn.connect_clicked(move |_| ov.switch_tab("chats"));
+        }
+        {
+            let ov = overlay.clone();
+            tab_studio_btn.connect_clicked(move |_| ov.switch_tab("studio"));
+        }
+
+        // New Chat buttons (header & Chats tab)
+        {
+            let ov = overlay.clone();
+            new_chat_btn.connect_clicked(move |_| ov.start_new_chat());
+        }
+        {
+            let ov = overlay.clone();
+            chats_new_btn.connect_clicked(move |_| ov.start_new_chat());
+        }
+
+        // Provider Switcher pills (Gulf AI Online / Gulf AI Offline)
+        {
+            let ov = overlay.clone();
+            online_btn.connect_clicked(move |_| ov.select_online_provider());
+        }
+        {
+            let ov = overlay.clone();
+            offline_btn.connect_clicked(move |_| ov.select_offline_provider());
         }
 
         // Submit prompt on Enter or Send click
@@ -329,18 +447,6 @@ impl AiBarOverlay {
         {
             let ov = overlay.clone();
             send_btn.connect_clicked(move |_| ov.submit_entry());
-        }
-
-        // Cycle AI provider on Provider Pill click
-        {
-            let ov = overlay.clone();
-            provider_btn.connect_clicked(move |_| ov.cycle_provider());
-        }
-
-        // Toggle Companion Studio
-        {
-            let ov = overlay.clone();
-            customize_btn.connect_clicked(move |_| ov.toggle_studio());
         }
 
         // FollowAlong buttons
@@ -360,37 +466,16 @@ impl AiBarOverlay {
             selection_clear_btn.connect_clicked(move |_| ov.set_grabbed_text(None));
         }
 
-        // Copy reply via wl-copy
-        {
-            let ov = overlay.clone();
-            copy_btn.connect_clicked(move |_| {
-                let text = ov.last_response_text.borrow().clone();
-                if text.is_empty() {
-                    return;
-                }
-                sysinfo::copy_to_clipboard(&text);
-                ov.copy_btn.set_label("Copied ✓");
-                let btn_c = ov.copy_btn.clone();
-                glib::timeout_add_local_once(Duration::from_millis(1400), move || {
-                    btn_c.set_label("Copy");
-                });
-            });
-        }
-
-        // Clear response card
-        {
-            let ov = overlay.clone();
-            clear_btn.connect_clicked(move |_| ov.clear_response());
-        }
-
         overlay
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.host.is_open()
     }
 
     pub fn open(&self) {
         self.reload_configs_on_demand();
-        self.studio.revealer.set_reveal_child(false);
-        self.customize_btn.remove_css_class("active");
-        self.entry.set_text("");
+        self.switch_tab("chat");
 
         let entry = self.entry.clone();
         self.host.open(move || {
@@ -398,11 +483,19 @@ impl AiBarOverlay {
         });
     }
 
+    pub fn open_studio(&self) {
+        self.reload_configs_on_demand();
+        self.switch_tab("studio");
+
+        if !self.host.is_open() {
+            self.host.open(|| {});
+        }
+    }
+
     /// Deepin-style AI FollowAlong entry point (`Mod+Shift+A` / `gulf-shell --toggle followalong`).
     pub fn open_follow_along(&self) {
         self.reload_configs_on_demand();
-        self.studio.revealer.set_reveal_child(false);
-        self.customize_btn.remove_css_class("active");
+        self.switch_tab("chat");
 
         let grabbed = sysinfo::grab_selected_text();
         let had_text = grabbed.is_some();
@@ -411,10 +504,12 @@ impl AiBarOverlay {
         if had_text {
             self.show_toast(
                 "FollowAlong ready — choose Translate, Summarize, Explain, or Rewrite.",
+                3500,
             );
         } else {
             self.show_toast(
                 "No selected or copied text found. Select text or type below, then pick an action.",
+                3500,
             );
         }
 
@@ -428,21 +523,142 @@ impl AiBarOverlay {
         }
     }
 
+    /// Triggered directly from the automatic floating FollowAlong selection pill.
+    pub fn open_follow_along_with_action(&self, selected_text: String, action: FollowAlongAction) {
+        self.reload_configs_on_demand();
+        self.switch_tab("chat");
+        self.set_grabbed_text(Some(selected_text.clone()));
+
+        let entry = self.entry.clone();
+        if !self.host.is_open() {
+            self.host.open(move || {
+                entry.grab_focus();
+            });
+        } else {
+            entry.grab_focus();
+        }
+
+        let display_user_msg = format!(
+            "{}: \"{}\"",
+            action.label(),
+            compact_snippet(&selected_text, 120)
+        );
+        let prompt = action.build_prompt(&selected_text);
+        self.dispatch_llm_prompt(display_user_msg, prompt, Some(action.label()));
+    }
+
+    /// Schedules a lightweight GLib timer (`timer <N>m [label]` or right-click Quick 5m Timer).
+    pub fn start_quick_timer(&self, minutes: u32, label: Option<String>, silent_in_chat: bool) {
+        let mins = minutes.clamp(1, 720);
+        let label_clean = label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+
+        let scheduled_msg = match &label_clean {
+            Some(lbl) => format!("⏱ Timer set for {}m ({})", mins, lbl),
+            None => format!("⏱ Timer set for {}m", mins),
+        };
+
+        if silent_in_chat {
+            self.companion
+                .say_with_mood(&scheduled_msg, CompanionMood::Happy);
+        } else {
+            self.companion.set_mood(CompanionMood::Happy);
+            self.append_system_message(&scheduled_msg);
+        }
+
+        let comp_c = self.companion.clone();
+        let label_done = label_clean.clone();
+        glib::timeout_add_seconds_local_once(mins * 60, move || {
+            let done_msg = match &label_done {
+                Some(lbl) => format!("⏰ Time's up: {}!", lbl),
+                None => format!("⏰ {}m timer finished!", mins),
+            };
+            comp_c.say_with_mood(&done_msg, CompanionMood::Happy);
+            sysinfo::send_notification("Gulf AI Timer", &done_msg);
+        });
+    }
+
+    fn switch_tab(&self, tab: &str) {
+        self.stack.set_visible_child_name(tab);
+        set_css_flag(&self.tab_chat_btn, "active", tab == "chat");
+        set_css_flag(&self.tab_chats_btn, "active", tab == "chats");
+        set_css_flag(&self.tab_studio_btn, "active", tab == "studio");
+
+        match tab {
+            "chats" => {
+                *self.chat_store.borrow_mut() = chat_history::load_chats();
+                self.render_chats_list();
+            }
+            "studio" => {
+                self.companion.reload_force();
+                self.sync_studio_from_config();
+                self.studio.preview_area.queue_draw();
+            }
+            _ => {
+                self.scroll_chat_to_bottom();
+            }
+        }
+    }
+
+    fn start_new_chat(&self) {
+        // Cancel any in-flight request for the old thread
+        self.request_gen.set(self.request_gen.get().wrapping_add(1));
+        *self.thinking_text.borrow_mut() = None;
+        self.send_btn.set_sensitive(true);
+        self.companion.set_mood(CompanionMood::Idle);
+        *self.current_thread.borrow_mut() = new_empty_thread();
+        self.set_grabbed_text(None);
+        self.render_chat_feed();
+        self.render_chats_list();
+        self.switch_tab("chat");
+        self.entry.grab_focus();
+    }
+
+    fn resume_thread(&self, thread_id: &str) {
+        let maybe_thread = self.chat_store.borrow().get_thread(thread_id).cloned();
+        if let Some(thread) = maybe_thread {
+            self.request_gen.set(self.request_gen.get().wrapping_add(1));
+            *self.thinking_text.borrow_mut() = None;
+            self.send_btn.set_sensitive(true);
+            *self.current_thread.borrow_mut() = thread;
+            self.render_chat_feed();
+            self.render_chats_list();
+            self.switch_tab("chat");
+            self.entry.grab_focus();
+        }
+    }
+
+    fn delete_thread(&self, thread_id: &str) {
+        let deleted = {
+            let mut store = self.chat_store.borrow_mut();
+            let removed = store.delete_thread(thread_id);
+            if removed {
+                chat_history::save_chats(&store);
+            }
+            removed
+        };
+        if !deleted {
+            return;
+        }
+        let is_current = self.current_thread.borrow().id == thread_id;
+        if is_current {
+            *self.current_thread.borrow_mut() = new_empty_thread();
+            self.render_chat_feed();
+        }
+        self.render_chats_list();
+    }
+
     fn reload_configs_on_demand(&self) {
         let mut cfg = config::load_ai_config();
-        // Enforce 8 GB RAM guard if ai.json was manually edited to "ollama" on a low-RAM machine
-        if cfg.active_provider() == AiProvider::Ollama && !sysinfo::can_run_local_ollama() {
+        // Silently enforce <8 GB RAM guard without showing any yellow warning banner
+        if cfg.active_provider() == AiProvider::Ollama && !self.can_run_offline {
             let fallback = cfg.preferred_cloud_provider();
             cfg.set_provider(fallback);
             config::save_ai_config(&cfg);
-            self.show_toast(&format!(
-                "Local Ollama requires ≥8 GB RAM ({:.1} GB detected); using Cloud provider ({}).",
-                sysinfo::total_ram_gb(),
-                fallback.display_name()
-            ));
         }
         *self.ai_config.borrow_mut() = cfg;
-        self.refresh_provider_badge();
+        self.refresh_provider_ui();
 
         self.companion.reload_force();
         self.sync_studio_from_config();
@@ -452,70 +668,58 @@ impl AiBarOverlay {
     fn refresh_placeholder(&self) {
         let cfg = self.companion.config();
         self.entry.set_placeholder_text(Some(&format!(
-            "Ask {} or run a command (volume, brightness, lock, screenshot)...",
+            "Ask {} or run a command (volume, timer 5m, brightness, lock)...",
             cfg.display_name()
         )));
     }
 
-    fn refresh_provider_badge(&self) {
+    fn refresh_header_badge(&self) {
+        let comp = self.companion.config();
         let active = self.ai_config.borrow().active_provider();
-        self.provider_btn.set_label(active.badge_label());
-        self.provider_btn.remove_css_class("provider-gemini");
-        self.provider_btn.remove_css_class("provider-groq");
-        self.provider_btn.remove_css_class("provider-ollama");
-        match active {
-            AiProvider::Gemini => self.provider_btn.add_css_class("provider-gemini"),
-            AiProvider::Groq => self.provider_btn.add_css_class("provider-groq"),
-            AiProvider::Ollama => self.provider_btn.add_css_class("provider-ollama"),
-        }
+        self.header_badge.set_text(&format!(
+            "✦ {} • {}",
+            comp.display_name(),
+            active.display_name()
+        ));
     }
 
-    fn cycle_provider(&self) {
-        // Reload fresh from disk first so manual API key edits aren't overwritten
+    fn refresh_provider_ui(&self) {
+        let active = self.ai_config.borrow().active_provider();
+        let online_active = active.is_online();
+        set_css_flag(&self.online_btn, "active", online_active);
+        set_css_flag(
+            &self.offline_btn,
+            "active",
+            !online_active && self.can_run_offline,
+        );
+        self.refresh_header_badge();
+    }
+
+    fn select_online_provider(&self) {
         let mut cfg = config::load_ai_config();
-        let mut next = cfg.active_provider().next();
-
-        if next == AiProvider::Ollama && !sysinfo::can_run_local_ollama() {
-            let total = sysinfo::total_ram_gb();
-            let fallback = cfg.preferred_cloud_provider();
-            next = if fallback == cfg.active_provider() {
-                if fallback == AiProvider::Gemini {
-                    AiProvider::Groq
-                } else {
-                    AiProvider::Gemini
-                }
-            } else {
-                fallback
-            };
-            self.show_toast(&format!(
-                "Local Ollama requires ≥8 GB RAM ({:.1} GB detected); using Cloud provider ({}).",
-                total,
-                next.display_name()
-            ));
+        if !cfg.active_provider().is_online() {
+            let target = cfg.preferred_cloud_provider();
+            cfg.set_provider(target);
+            config::save_ai_config(&cfg);
         }
+        *self.ai_config.borrow_mut() = cfg;
+        self.refresh_provider_ui();
+    }
 
-        cfg.set_provider(next);
+    fn select_offline_provider(&self) {
+        if !self.can_run_offline {
+            // Keep active cloud provider untouched; show brief 3s auto-dismissing hint
+            self.show_toast(
+                "Gulf AI Offline requires ≥8 GB RAM; using Gulf AI Online.",
+                3000,
+            );
+            return;
+        }
+        let mut cfg = config::load_ai_config();
+        cfg.set_provider(AiProvider::Ollama);
         config::save_ai_config(&cfg);
         *self.ai_config.borrow_mut() = cfg;
-        self.refresh_provider_badge();
-    }
-
-    fn toggle_studio(&self) {
-        let opening = !self.studio.revealer.reveals_child();
-        if opening {
-            self.companion.reload_force();
-            self.sync_studio_from_config();
-            self.studio.revealer.set_reveal_child(true);
-            self.customize_btn.add_css_class("active");
-            self.card.add_css_class("ai-expanded");
-            self.studio.preview_area.queue_draw();
-        } else {
-            self.studio.revealer.set_reveal_child(false);
-            self.customize_btn.remove_css_class("active");
-            if !self.response_revealer.reveals_child() {
-                self.card.remove_css_class("ai-expanded");
-            }
-        }
+        self.refresh_provider_ui();
     }
 
     fn sync_studio_from_config(&self) {
@@ -529,13 +733,18 @@ impl AiBarOverlay {
             cfg.display_name(),
             capitalize(&cfg.education)
         ));
+        let lvl = cfg.effective_level();
+        self.studio.level_badge.set_text(&format!("Lv. {}", lvl));
+        self.studio
+            .xp_label
+            .set_text(&format!("{}/50 XP", cfg.xp_in_current_level()));
         self.studio.visible_check.set_active(cfg.visible);
         (self.studio.sync_buttons)(&cfg);
         self.studio.syncing.set(false);
         self.studio.preview_area.queue_draw();
     }
 
-    fn show_toast(&self, message: &str) {
+    fn show_toast(&self, message: &str, duration_ms: u64) {
         let next = self.toast_gen.get().wrapping_add(1);
         self.toast_gen.set(next);
         self.toast_label.set_text(message);
@@ -543,7 +752,7 @@ impl AiBarOverlay {
 
         let rev = self.toast_revealer.clone();
         let gen_c = self.toast_gen.clone();
-        glib::timeout_add_local_once(Duration::from_millis(4500), move || {
+        glib::timeout_add_local_once(Duration::from_millis(duration_ms), move || {
             if gen_c.get() == next {
                 rev.set_reveal_child(false);
             }
@@ -553,13 +762,7 @@ impl AiBarOverlay {
     fn set_grabbed_text(&self, text: Option<String>) {
         match text {
             Some(raw) if !raw.trim().is_empty() => {
-                let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-                let preview = if compact.chars().count() > 54 {
-                    let short: String = compact.chars().take(54).collect();
-                    format!("✂ Selected: \"{}…\"", short)
-                } else {
-                    format!("✂ Selected: \"{}\"", compact)
-                };
+                let preview = format!("✂ Selected: \"{}\"", compact_snippet(&raw, 54));
                 self.selection_label.set_text(&preview);
                 self.selection_box.set_visible(true);
                 *self.grabbed_text.borrow_mut() = Some(raw);
@@ -591,13 +794,15 @@ impl AiBarOverlay {
 
         let Some(text) = target_text else {
             self.show_toast(
-                "Select or copy any text first (or type below), then click Translate / Summarize / Explain / Rewrite.",
+                "Select or copy text first (or type below), then click Translate / Summarize / Explain / Rewrite.",
+                3500,
             );
             return;
         };
 
+        let display_user_msg = format!("{}: \"{}\"", action.label(), compact_snippet(&text, 120));
         let prompt = action.build_prompt(&text);
-        self.dispatch_llm_prompt(prompt, Some(action.label()));
+        self.dispatch_llm_prompt(display_user_msg, prompt, Some(action.label()));
     }
 
     fn submit_entry(&self) {
@@ -607,8 +812,9 @@ impl AiBarOverlay {
         }
         self.entry.set_text("");
 
-        // Instant Yura-style desktop commands before calling LLM
+        // Instant local desktop commands before calling LLM
         if let Some(cmd) = ai_engine::parse_desktop_command(&prompt) {
+            self.append_user_message(&prompt);
             self.execute_desktop_command(cmd);
             return;
         }
@@ -617,24 +823,21 @@ impl AiBarOverlay {
         let combined = if let Some(selected) = self.grabbed_text.borrow().clone() {
             format!("{}\n\nReference text:\n{}", prompt, selected)
         } else {
-            prompt
+            prompt.clone()
         };
 
-        self.dispatch_llm_prompt(combined, None);
+        self.dispatch_llm_prompt(prompt, combined, None);
     }
 
     fn execute_desktop_command(&self, cmd: DesktopCommand) {
-        let comp_name = self.companion.config().display_name().to_string();
+        let leveled = self.companion.award_xp(5).is_some();
+
         match cmd {
             DesktopCommand::SetVolume(pct) => {
                 sysinfo::set_volume_sync(pct as f64);
                 (self.on_osd)(OsdKind::Volume);
                 self.companion.set_mood(CompanionMood::Happy);
-                self.show_response(
-                    &format!("✦ {} • System", comp_name),
-                    &format!("✓ Volume set to {}%", pct),
-                    false,
-                );
+                self.append_system_message(&format!("✓ Volume set to {}%", pct));
             }
             DesktopCommand::AdjustVolume(delta) => {
                 let (cur, _) = sysinfo::get_volume();
@@ -642,11 +845,7 @@ impl AiBarOverlay {
                 sysinfo::set_volume_sync(next as f64);
                 (self.on_osd)(OsdKind::Volume);
                 self.companion.set_mood(CompanionMood::Happy);
-                self.show_response(
-                    &format!("✦ {} • System", comp_name),
-                    &format!("✓ Volume set to {}%", next),
-                    false,
-                );
+                self.append_system_message(&format!("✓ Volume set to {}%", next));
             }
             DesktopCommand::ToggleMute => {
                 sysinfo::toggle_mute();
@@ -658,7 +857,7 @@ impl AiBarOverlay {
                 } else {
                     "✓ Audio unmuted"
                 };
-                self.show_response(&format!("✦ {} • System", comp_name), msg, false);
+                self.append_system_message(msg);
             }
             DesktopCommand::SetBrightness(pct) => {
                 sysinfo::set_brightness_sync(pct as f64);
@@ -672,27 +871,32 @@ impl AiBarOverlay {
                         pct
                     )
                 };
-                self.show_response(&format!("✦ {} • System", comp_name), &msg, false);
+                self.append_system_message(&msg);
             }
             DesktopCommand::Screenshot => {
-                self.companion.set_mood(CompanionMood::Happy);
+                let comp_c = self.companion.clone();
                 self.host.close();
-                glib::timeout_add_local_once(Duration::from_millis(220), || {
+                glib::timeout_add_local_once(Duration::from_millis(220), move || {
                     niri::run_action(&["screenshot"]);
+                    if !leveled {
+                        comp_c.say_with_mood("Screenshot saved!", CompanionMood::Happy);
+                    }
                 });
             }
             DesktopCommand::SwitchLanguage => {
                 niri::switch_layout_next();
                 (self.on_language_switched)();
-                self.companion.set_mood(CompanionMood::Happy);
-                let code = niri::query_keyboard_layouts()
-                    .map(|l| niri::short_layout_code(&l).1)
-                    .unwrap_or_else(|| "next layout".to_string());
-                self.show_response(
-                    &format!("✦ {} • System", comp_name),
-                    &format!("✓ Switched keyboard language to {}", code),
-                    false,
-                );
+                let (short, full) = niri::query_keyboard_layouts()
+                    .map(|l| {
+                        let (c, f) = niri::short_layout_code(&l);
+                        (c.to_string(), f)
+                    })
+                    .unwrap_or_else(|| ("next".to_string(), "next layout".to_string()));
+                if !leveled {
+                    self.companion
+                        .say_with_mood(&format!("Switched to {}", short), CompanionMood::Happy);
+                }
+                self.append_system_message(&format!("✓ Switched keyboard language to {}", full));
             }
             DesktopCommand::Lock => {
                 self.host.close();
@@ -700,57 +904,75 @@ impl AiBarOverlay {
                     sysinfo::lock_session();
                 });
             }
+            DesktopCommand::Timer { minutes, label } => {
+                self.start_quick_timer(minutes, label, false);
+            }
         }
     }
 
-    fn dispatch_llm_prompt(&self, prompt: String, action_tag: Option<&str>) {
-        // Reload both JSON configs fresh so manual edits apply immediately without restarting
+    fn dispatch_llm_prompt(
+        &self,
+        display_user_text: String,
+        llm_prompt: String,
+        action_tag: Option<&str>,
+    ) {
+        // Reload both JSON configs fresh so manual API key edits apply immediately
         let mut cfg = config::load_ai_config();
-        if cfg.active_provider() == AiProvider::Ollama && !sysinfo::can_run_local_ollama() {
+        if cfg.active_provider() == AiProvider::Ollama && !self.can_run_offline {
             let fallback = cfg.preferred_cloud_provider();
             cfg.set_provider(fallback);
             config::save_ai_config(&cfg);
-            self.show_toast(&format!(
-                "Local Ollama requires ≥8 GB RAM ({:.1} GB detected); using Cloud provider ({}).",
-                sysinfo::total_ram_gb(),
-                fallback.display_name()
-            ));
         }
         *self.ai_config.borrow_mut() = cfg.clone();
-        self.refresh_provider_badge();
+        self.refresh_provider_ui();
 
         self.companion.reload_force();
         let comp_cfg = self.companion.config();
+
+        // Collect last 10 valid conversation turns BEFORE pushing the new prompt
+        let history: Vec<ChatTurn> = {
+            let thread = self.current_thread.borrow();
+            let valid: Vec<ChatTurn> = thread
+                .messages
+                .iter()
+                .filter(|m| !m.is_error && (m.role == "user" || m.role == "assistant"))
+                .map(|m| ChatTurn {
+                    role: m.role.clone(),
+                    text: m.text.clone(),
+                })
+                .collect();
+            let start = valid.len().saturating_sub(MAX_HISTORY_TURNS);
+            valid[start..].to_vec()
+        };
+
+        self.append_user_message(&display_user_text);
 
         let next_req = self.request_gen.get().wrapping_add(1);
         self.request_gen.set(next_req);
 
         let provider_label = cfg.active_provider().display_name();
-        let header = match action_tag {
+        let status_line = match action_tag {
             Some(tag) => format!(
-                "✦ {} • {} • {}",
+                "{} is working on {} via {}…",
                 comp_cfg.display_name(),
-                provider_label,
-                tag
+                tag,
+                provider_label
             ),
-            None => format!("✦ {} • {}", comp_cfg.display_name(), provider_label),
-        };
-
-        self.companion.set_mood(CompanionMood::Thinking);
-        self.send_btn.set_sensitive(false);
-        self.show_response(
-            &header,
-            &format!(
+            None => format!(
                 "{} is thinking via {}…",
                 comp_cfg.display_name(),
                 provider_label
             ),
-            false,
-        );
+        };
+
+        self.companion.set_mood(CompanionMood::Thinking);
+        self.send_btn.set_sensitive(false);
+        *self.thinking_text.borrow_mut() = Some(status_line);
+        self.render_chat_feed();
 
         // Run curl HTTP call on lightweight std::thread (NO tokio runtime)
         thread::spawn(move || {
-            let reply = ai_engine::execute_query(cfg, &comp_cfg, &prompt);
+            let reply = ai_engine::execute_query(cfg, &comp_cfg, &history, &llm_prompt);
             glib::MainContext::default().invoke(move || {
                 AI_REPLY_DISPATCHER.with(|slot| {
                     if let Some(cb) = slot.borrow().as_ref() {
@@ -766,45 +988,286 @@ impl AiBarOverlay {
             return;
         }
         self.send_btn.set_sensitive(true);
+        *self.thinking_text.borrow_mut() = None;
 
-        if let Some(notice) = reply.ram_guard_notice {
-            self.show_toast(&notice);
-        }
-
-        let comp_name = self.companion.config().display_name().to_string();
-        let header = format!("✦ {} • {}", comp_name, reply.provider_name);
-        self.show_response(&header, &reply.text, reply.is_error);
+        self.append_message(ChatMessage {
+            role: "assistant".to_string(),
+            text: reply.text,
+            provider: reply.provider_name,
+            is_error: reply.is_error,
+            timestamp: chat_history::now_unix_secs(),
+        });
 
         if reply.is_error {
             self.companion.set_mood(CompanionMood::Idle);
         } else {
             self.companion.set_mood(CompanionMood::Happy);
+            self.companion.award_xp(5);
         }
     }
 
-    fn show_response(&self, header: &str, text: &str, is_error: bool) {
-        self.response_header_label.set_text(header);
-        self.response_label.set_text(text);
-        if is_error {
-            self.response_label.add_css_class("ai-response-error");
-        } else {
-            self.response_label.remove_css_class("ai-response-error");
-        }
-        *self.last_response_text.borrow_mut() = text.to_string();
-        self.copy_btn.set_label("Copy");
-        self.card.add_css_class("ai-expanded");
-        self.response_revealer.set_reveal_child(true);
+    fn append_user_message(&self, text: &str) {
+        self.append_message(ChatMessage {
+            role: "user".to_string(),
+            text: text.to_string(),
+            provider: String::new(),
+            is_error: false,
+            timestamp: chat_history::now_unix_secs(),
+        });
     }
 
-    fn clear_response(&self) {
-        self.request_gen.set(self.request_gen.get().wrapping_add(1));
-        self.send_btn.set_sensitive(true);
-        self.companion.set_mood(CompanionMood::Idle);
-        *self.last_response_text.borrow_mut() = String::new();
-        self.response_revealer.set_reveal_child(false);
-        if !self.studio.revealer.reveals_child() {
-            self.card.remove_css_class("ai-expanded");
+    fn append_system_message(&self, text: &str) {
+        self.append_message(ChatMessage {
+            role: "system".to_string(),
+            text: text.to_string(),
+            provider: "System".to_string(),
+            is_error: false,
+            timestamp: chat_history::now_unix_secs(),
+        });
+    }
+
+    fn append_message(&self, msg: ChatMessage) {
+        {
+            let mut thread = self.current_thread.borrow_mut();
+            if thread.title.is_empty() && msg.role == "user" {
+                thread.title = chat_history::title_from_prompt(&msg.text);
+            }
+            thread.updated_at = chat_history::now_unix_secs();
+            thread.messages.push(msg);
         }
+        self.persist_current_thread();
+        self.render_chat_feed();
+    }
+
+    fn persist_current_thread(&self) {
+        let thread = self.current_thread.borrow().clone();
+        if thread.messages.is_empty() {
+            return;
+        }
+        let mut store = self.chat_store.borrow_mut();
+        store.upsert_thread(thread);
+        chat_history::save_chats(&store);
+    }
+
+    fn render_chat_feed(&self) {
+        while let Some(child) = self.messages_box.first_child() {
+            self.messages_box.remove(&child);
+        }
+
+        let thread = self.current_thread.borrow().clone();
+        let comp_name = self.companion.config().display_name().to_string();
+        let thinking = self.thinking_text.borrow().clone();
+
+        if thread.messages.is_empty() && thinking.is_none() {
+            let empty_box = GtkBox::new(Orientation::Vertical, 4);
+            empty_box.add_css_class("ai-empty-state");
+            empty_box.set_halign(Align::Center);
+            empty_box.set_valign(Align::Center);
+            empty_box.set_vexpand(true);
+
+            let title = Label::new(Some(&format!("✦ Hi, I'm {}", comp_name)));
+            title.add_css_class("ai-empty-title");
+
+            let sub = Label::new(Some(
+                "Ask anything, select text on screen for FollowAlong, or try: timer 5m coffee, volume 60, screenshot",
+            ));
+            sub.add_css_class("ai-empty-sub");
+            sub.set_wrap(true);
+            sub.set_justify(gtk::Justification::Center);
+            sub.set_max_width_chars(56);
+
+            empty_box.append(&title);
+            empty_box.append(&sub);
+            self.messages_box.append(&empty_box);
+            return;
+        }
+
+        for msg in &thread.messages {
+            if msg.role == "user" {
+                let bubble = GtkBox::new(Orientation::Vertical, 2);
+                bubble.add_css_class("ai-msg-bubble");
+                bubble.add_css_class("ai-msg-user");
+                bubble.set_halign(Align::End);
+
+                let lbl = Label::new(Some(&msg.text));
+                lbl.add_css_class("ai-msg-text");
+                lbl.set_selectable(true);
+                lbl.set_wrap(true);
+                lbl.set_wrap_mode(pango::WrapMode::WordChar);
+                lbl.set_xalign(0.0);
+                lbl.set_max_width_chars(46);
+
+                bubble.append(&lbl);
+                self.messages_box.append(&bubble);
+            } else {
+                let bubble = GtkBox::new(Orientation::Vertical, 4);
+                bubble.add_css_class("ai-msg-bubble");
+                bubble.add_css_class("ai-msg-assistant");
+                if msg.is_error {
+                    bubble.add_css_class("ai-msg-error");
+                }
+                bubble.set_halign(Align::Start);
+
+                let top = GtkBox::new(Orientation::Horizontal, 8);
+                top.set_valign(Align::Center);
+
+                let prov = if msg.provider.is_empty() {
+                    "Gulf AI Online".to_string()
+                } else {
+                    msg.provider.clone()
+                };
+                let meta = Label::new(Some(&format!("✦ {} • {}", comp_name, prov)));
+                meta.add_css_class("ai-msg-meta");
+                meta.set_halign(Align::Start);
+                meta.set_hexpand(true);
+
+                let copy_btn = Button::with_label("Copy");
+                copy_btn.add_css_class("ai-mini-btn");
+                copy_btn.set_tooltip_text(Some("Copy reply"));
+                let text_to_copy = msg.text.clone();
+                copy_btn.connect_clicked(move |btn| {
+                    sysinfo::copy_to_clipboard(&text_to_copy);
+                    btn.set_label("Copied ✓");
+                    let btn_c = btn.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1400), move || {
+                        btn_c.set_label("Copy");
+                    });
+                });
+
+                top.append(&meta);
+                top.append(&copy_btn);
+
+                let lbl = Label::new(Some(&msg.text));
+                lbl.add_css_class("ai-msg-text");
+                if msg.is_error {
+                    lbl.add_css_class("ai-response-error");
+                }
+                lbl.set_selectable(true);
+                lbl.set_wrap(true);
+                lbl.set_wrap_mode(pango::WrapMode::WordChar);
+                lbl.set_xalign(0.0);
+                lbl.set_max_width_chars(56);
+
+                bubble.append(&top);
+                bubble.append(&lbl);
+                self.messages_box.append(&bubble);
+            }
+        }
+
+        if let Some(status) = thinking {
+            let bubble = GtkBox::new(Orientation::Horizontal, 6);
+            bubble.add_css_class("ai-msg-bubble");
+            bubble.add_css_class("ai-msg-thinking");
+            bubble.set_halign(Align::Start);
+
+            let lbl = Label::new(Some(&status));
+            lbl.add_css_class("ai-msg-meta");
+            bubble.append(&lbl);
+            self.messages_box.append(&bubble);
+        }
+
+        self.scroll_chat_to_bottom();
+    }
+
+    fn scroll_chat_to_bottom(&self) {
+        let scroll = self.messages_scroll.clone();
+        glib::idle_add_local_once(move || {
+            let vadj = scroll.vadjustment();
+            vadj.set_value(vadj.upper());
+        });
+    }
+
+    fn render_chats_list(&self) {
+        while let Some(child) = self.chats_list_box.first_child() {
+            self.chats_list_box.remove(&child);
+        }
+
+        let threads = self.chat_store.borrow().threads.clone();
+        let active_id = self.current_thread.borrow().id.clone();
+
+        if threads.is_empty() {
+            let empty = Label::new(Some("No saved chats yet. Start a conversation in Chat!"));
+            empty.add_css_class("launcher-empty-label");
+            empty.set_halign(Align::Center);
+            self.chats_list_box.append(&empty);
+            return;
+        }
+
+        for thread in threads {
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.add_css_class("ai-history-row");
+            if thread.id == active_id {
+                row.add_css_class("active");
+            }
+            row.set_valign(Align::Center);
+
+            let info_col = GtkBox::new(Orientation::Vertical, 2);
+            info_col.set_hexpand(true);
+            info_col.set_halign(Align::Fill);
+
+            let title_lbl = Label::new(Some(&thread.title));
+            title_lbl.add_css_class("ai-history-title");
+            title_lbl.set_halign(Align::Start);
+            title_lbl.set_xalign(0.0);
+            title_lbl.set_ellipsize(pango::EllipsizeMode::End);
+            title_lbl.set_max_width_chars(44);
+
+            let count = thread.messages.len();
+            let sub_lbl = Label::new(Some(&format!(
+                "{} {} • {}",
+                count,
+                if count == 1 { "message" } else { "messages" },
+                chat_history::format_relative_time(thread.updated_at)
+            )));
+            sub_lbl.add_css_class("ai-history-sub");
+            sub_lbl.set_halign(Align::Start);
+            sub_lbl.set_xalign(0.0);
+
+            info_col.append(&title_lbl);
+            info_col.append(&sub_lbl);
+
+            let open_btn = Button::new();
+            open_btn.add_css_class("ai-history-open-btn");
+            open_btn.set_hexpand(true);
+            open_btn.set_child(Some(&info_col));
+            {
+                let ov = self.clone();
+                let id_c = thread.id.clone();
+                open_btn.connect_clicked(move |_| ov.resume_thread(&id_c));
+            }
+
+            let del_btn = Button::with_label("×");
+            del_btn.add_css_class("ai-history-delete-btn");
+            del_btn.set_tooltip_text(Some("Delete conversation"));
+            {
+                let ov = self.clone();
+                let id_c = thread.id.clone();
+                del_btn.connect_clicked(move |_| ov.delete_thread(&id_c));
+            }
+
+            row.append(&open_btn);
+            row.append(&del_btn);
+            self.chats_list_box.append(&row);
+        }
+    }
+}
+
+fn new_empty_thread() -> ChatThread {
+    ChatThread {
+        id: chat_history::new_thread_id(),
+        title: String::new(),
+        updated_at: chat_history::now_unix_secs(),
+        messages: Vec::new(),
+    }
+}
+
+fn compact_snippet(raw: &str, max_chars: usize) -> String {
+    let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() > max_chars {
+        let short: String = compact.chars().take(max_chars).collect();
+        format!("{}…", short.trim_end())
+    } else {
+        compact
     }
 }
 
@@ -812,6 +1275,14 @@ fn make_follow_btn(label: &str) -> Button {
     let btn = Button::with_label(label);
     btn.add_css_class("ai-follow-chip");
     btn
+}
+
+fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class: &str, active: bool) {
+    if active {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
 }
 
 fn capitalize(s: &str) -> String {
@@ -837,21 +1308,22 @@ fn parse_hex_preview(hex: &str) -> (f64, f64, f64) {
 }
 
 fn build_companion_studio(companion: CompanionState) -> StudioControls {
-    let revealer = Revealer::new();
-    revealer.set_transition_type(RevealerTransitionType::SlideUp);
-    revealer.set_transition_duration(180);
-    revealer.set_reveal_child(false);
-
     let panel = GtkBox::new(Orientation::Horizontal, 14);
     panel.add_css_class("studio-card");
 
     let syncing = Rc::new(Cell::new(false));
 
-    // Left Column: Live Avatar Preview + Visibility toggle
+    // Left Column: Live Avatar Preview + Lv. Badge + XP + Visibility toggle
     let left_col = GtkBox::new(Orientation::Vertical, 6);
     left_col.add_css_class("studio-preview-col");
     left_col.set_valign(Align::Center);
     left_col.set_halign(Align::Center);
+
+    let init_cfg = companion.config();
+
+    let level_badge = Label::new(Some(&format!("Lv. {}", init_cfg.effective_level())));
+    level_badge.add_css_class("studio-level-badge");
+    level_badge.set_halign(Align::Center);
 
     let preview_area = DrawingArea::new();
     preview_area.set_content_width(92);
@@ -865,7 +1337,6 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
         });
     }
 
-    let init_cfg = companion.config();
     let preview_name = Label::new(Some(&format!(
         "{} • {}",
         init_cfg.display_name(),
@@ -873,6 +1344,11 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
     )));
     preview_name.add_css_class("studio-preview-name");
     preview_name.set_halign(Align::Center);
+
+    let xp_label = Label::new(Some(&format!("{}/50 XP", init_cfg.xp_in_current_level())));
+    xp_label.add_css_class("studio-xp-label");
+    xp_label.set_halign(Align::Center);
+    xp_label.set_tooltip_text(Some("Earn +10 XP completing Tasks and +5 XP using Gulf AI"));
 
     let visible_check = CheckButton::with_label("Show on Shelf");
     visible_check.add_css_class("studio-visible-check");
@@ -891,8 +1367,10 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
         });
     }
 
+    left_col.append(&level_badge);
     left_col.append(&preview_area);
     left_col.append(&preview_name);
+    left_col.append(&xp_label);
     left_col.append(&visible_check);
 
     // Right Column: Compact interactive RPG selectors
@@ -1002,11 +1480,7 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
                 let mut cfg = comp_c.config();
                 cfg.hair_color = hex_c.clone();
                 for (h, btn) in grp.iter() {
-                    if h.eq_ignore_ascii_case(&hex_c) {
-                        btn.add_css_class("selected");
-                    } else {
-                        btn.remove_css_class("selected");
-                    }
+                    set_css_flag(btn, "selected", h.eq_ignore_ascii_case(&hex_c));
                 }
                 comp_c.set_config(cfg, true);
             });
@@ -1016,11 +1490,11 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
             let grp = grp_rc.clone();
             sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
                 for (h, btn) in grp.iter() {
-                    if h.eq_ignore_ascii_case(cfg.hair_color.trim()) {
-                        btn.add_css_class("selected");
-                    } else {
-                        btn.remove_css_class("selected");
-                    }
+                    set_css_flag(
+                        btn,
+                        "selected",
+                        h.eq_ignore_ascii_case(cfg.hair_color.trim()),
+                    );
                 }
             }));
         }
@@ -1045,21 +1519,92 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
         |c, v| c.outfit = v,
     );
 
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Gear",
-        &[
-            ("none", "None"),
-            ("glasses", "Glasses"),
-            ("headphones", "Audio"),
-            ("visor", "Visor"),
-        ],
-        |c| c.accessory.as_str(),
-        |c, v| c.accessory = v,
-    );
+    // Gear Row with RPG level-gated accessories (Coffee at Lv. 2, Crown at Lv. 3)
+    {
+        let gear_outer = GtkBox::new(Orientation::Horizontal, 4);
+        gear_outer.set_valign(Align::Start);
+        let gear_lbl = make_studio_label("Gear");
+        gear_lbl.set_margin_top(4);
+        gear_outer.append(&gear_lbl);
+
+        let gear_rows = GtkBox::new(Orientation::Vertical, 4);
+        gear_rows.set_hexpand(true);
+
+        let row1 = GtkBox::new(Orientation::Horizontal, 4);
+        let row2 = GtkBox::new(Orientation::Horizontal, 4);
+
+        // (id, base_label, required_level)
+        let gear_specs: &[(&str, &str, u32, bool)] = &[
+            ("none", "None", 1, true),
+            ("glasses", "Glasses", 1, true),
+            ("headphones", "Audio", 1, true),
+            ("visor", "Visor", 1, false),
+            ("coffee", "Coffee", 2, false),
+            ("crown", "Crown", 3, false),
+        ];
+
+        let mut gear_btns: Vec<(String, String, u32, Button)> = Vec::new();
+        for &(val, disp, req_lvl, first_row) in gear_specs {
+            let b = Button::with_label(disp);
+            b.add_css_class("studio-opt-btn");
+            if first_row {
+                row1.append(&b);
+            } else {
+                row2.append(&b);
+            }
+            gear_btns.push((val.to_string(), disp.to_string(), req_lvl, b));
+        }
+
+        let grp_rc = Rc::new(gear_btns);
+        for (val, _disp, req_lvl, b) in grp_rc.iter() {
+            let val_c = val.clone();
+            let req = *req_lvl;
+            let comp_c = companion.clone();
+            let grp = grp_rc.clone();
+            b.connect_clicked(move |_| {
+                let mut cfg = comp_c.config();
+                if cfg.effective_level() < req {
+                    comp_c.say(&format!("Unlocks at Lv. {}!", req));
+                    return;
+                }
+                cfg.accessory = val_c.clone();
+                for (v, _, _, btn) in grp.iter() {
+                    set_css_flag(btn, "selected", v == &val_c);
+                }
+                comp_c.set_config(cfg, true);
+            });
+        }
+
+        {
+            let grp = grp_rc.clone();
+            sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
+                let cur = cfg.accessory.trim().to_ascii_lowercase();
+                let lvl = cfg.effective_level();
+                for (v, disp, req, btn) in grp.iter() {
+                    let unlocked = lvl >= *req;
+                    if unlocked {
+                        btn.set_label(disp);
+                        btn.remove_css_class("studio-opt-locked");
+                        btn.set_tooltip_text(None);
+                    } else {
+                        btn.set_label(&format!("{} 🔒", disp));
+                        btn.add_css_class("studio-opt-locked");
+                        btn.set_tooltip_text(Some(&format!(
+                            "Unlocks at Lv. {} ({} XP)",
+                            req,
+                            (req - 1) * 50
+                        )));
+                    }
+                    set_css_flag(btn, "selected", unlocked && v == &cur);
+                }
+            }));
+        }
+
+        gear_rows.append(&row1);
+        gear_rows.append(&row2);
+        gear_outer.append(&gear_rows);
+        right_col.append(&gear_outer);
+    }
 
     add_option_row(
         &right_col,
@@ -1094,7 +1639,6 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
 
     panel.append(&left_col);
     panel.append(&right_col);
-    revealer.set_child(Some(&panel));
 
     let sync_buttons: Rc<dyn Fn(&CompanionConfig)> = Rc::new(move |cfg: &CompanionConfig| {
         for f in &sync_closures {
@@ -1104,9 +1648,11 @@ fn build_companion_studio(companion: CompanionState) -> StudioControls {
     sync_buttons(&init_cfg);
 
     StudioControls {
-        revealer,
+        panel,
         preview_area,
         preview_name,
+        level_badge,
+        xp_label,
         name_entry,
         visible_check,
         syncing,
@@ -1165,11 +1711,7 @@ fn add_option_row<G, S>(
             let mut cfg = comp_c.config();
             set_fn(&mut cfg, val_c.clone());
             for (v, btn) in grp.iter() {
-                if v == &val_c {
-                    btn.add_css_class("selected");
-                } else {
-                    btn.remove_css_class("selected");
-                }
+                set_css_flag(btn, "selected", v == &val_c);
             }
             prev_lbl.set_text(&format!(
                 "{} • {}",
@@ -1184,11 +1726,7 @@ fn add_option_row<G, S>(
     sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
         let cur = getter(cfg).trim().to_ascii_lowercase();
         for (v, btn) in grp.iter() {
-            if v == &cur {
-                btn.add_css_class("selected");
-            } else {
-                btn.remove_css_class("selected");
-            }
+            set_css_flag(btn, "selected", v == &cur);
         }
     }));
 

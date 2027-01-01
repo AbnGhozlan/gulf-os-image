@@ -6,7 +6,8 @@ use crate::sysinfo::{self, NetKind};
 use gtk::prelude::*;
 use gtk::{
     gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox,
-    DrawingArea, GestureClick, IconTheme, Image, Label, Orientation, Overlay, Separator,
+    DrawingArea, EventControllerMotion, GestureClick, IconTheme, Image, Label, Orientation,
+    Overlay, Popover, PositionType, Separator,
 };
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -56,16 +57,22 @@ pub struct BottomShelf {
 }
 
 impl BottomShelf {
-    pub fn new<F>(
+    pub fn new<F, S, T>(
         app: &Application,
         desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
         companion_state: CompanionState,
         on_toggle: F,
+        on_open_studio: S,
+        on_quick_timer: T,
     ) -> Self
     where
         F: Fn(OverlayKind) + 'static,
+        S: Fn() + 'static,
+        T: Fn() + 'static,
     {
         let on_toggle = Rc::new(on_toggle);
+        let on_open_studio = Rc::new(on_open_studio);
+        let on_quick_timer = Rc::new(on_quick_timer);
 
         let window = ApplicationWindow::builder()
             .application(app)
@@ -139,27 +146,65 @@ impl BottomShelf {
             });
         }
 
-        let companion_btn = Button::new();
-        companion_btn.add_css_class("companion-perch-btn");
-        companion_btn.set_child(Some(&companion_area));
-        companion_btn.set_halign(Align::Start);
-        companion_btn.set_valign(Align::Start);
-        companion_btn.set_margin_start(6);
-        companion_btn.set_visible(companion_state.is_visible());
+        let companion_box = GtkBox::new(Orientation::Vertical, 0);
+        companion_box.add_css_class("companion-perch-box");
+        companion_box.set_halign(Align::Start);
+        companion_box.set_valign(Align::Start);
+        companion_box.set_margin_start(6);
+        companion_box.set_visible(companion_state.is_visible());
+        companion_box.append(&companion_area);
         {
             let cfg = companion_state.config();
-            companion_btn.set_tooltip_text(Some(&format!(
-                "{} — Gulf AI Companion (click to chat)",
-                cfg.display_name()
+            companion_box.set_tooltip_text(Some(&format!(
+                "{} (Lv. {}) — Double-click to chat • Right-click for menu",
+                cfg.display_name(),
+                cfg.effective_level()
             )));
         }
+
+        // Hover: cheerful smile + hand-wave animation
         {
-            let toggle = on_toggle.clone();
-            companion_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
+            let motion = EventControllerMotion::new();
+            let comp_enter = companion_state.clone();
+            motion.connect_enter(move |_, _, _| {
+                comp_enter.set_hovered(true);
+            });
+            let comp_leave = companion_state.clone();
+            motion.connect_leave(move |_| {
+                comp_leave.set_hovered(false);
+            });
+            companion_area.add_controller(motion);
         }
 
+        // Double-click (left button): toggle Gulf AI Chat overlay directly
+        {
+            let dbl_click = GestureClick::new();
+            dbl_click.set_button(1);
+            let toggle = on_toggle.clone();
+            dbl_click.connect_pressed(move |_, n_press, _, _| {
+                if n_press == 2 {
+                    toggle(OverlayKind::Ai);
+                }
+            });
+            companion_area.add_controller(dbl_click);
+        }
+
+        // Right-click popover menus on both the perched Companion and ✦ Gulf AI pill
+        let companion_vis_label_1 = attach_companion_popover(
+            &companion_box,
+            companion_state.clone(),
+            on_open_studio.clone(),
+            on_quick_timer.clone(),
+        );
+        let companion_vis_label_2 = attach_companion_popover(
+            &ai_btn,
+            companion_state.clone(),
+            on_open_studio.clone(),
+            on_quick_timer.clone(),
+        );
+
         ai_overlay.set_child(Some(&ai_base_col));
-        ai_overlay.add_overlay(&companion_btn);
+        ai_overlay.add_overlay(&companion_box);
 
         left_box.append(&shortcuts_btn);
         left_box.append(&ai_overlay);
@@ -274,12 +319,17 @@ impl BottomShelf {
             last_windows: Rc::new(RefCell::new(Vec::new())),
         };
 
-        // Language click switches Niri layout and updates badge immediately
+        // Language click switches Niri layout, updates badge, and triggers companion speech bubble
         {
             let shelf_c = shelf.clone();
+            let comp_c = companion_state.clone();
             lang_btn.connect_clicked(move |_| {
                 niri::switch_layout_next();
                 shelf_c.refresh_language_now();
+                if let Some(layouts) = niri::query_keyboard_layouts() {
+                    let (code, _) = niri::short_layout_code(&layouts);
+                    comp_c.say(&format!("Switched to {}", code));
+                }
             });
         }
 
@@ -306,19 +356,29 @@ impl BottomShelf {
             });
         }
 
-        // Sync perched companion visibility, tooltip, and redraw on state changes
+        // Sync perched companion visibility, tooltip, popover labels, and redraw on state changes
         {
             let comp_c = companion_state.clone();
             let area_c = companion_area.clone();
-            let btn_c = companion_btn.clone();
+            let box_c = companion_box.clone();
             let head_c = companion_headroom.clone();
+            let vis_l1 = companion_vis_label_1.clone();
+            let vis_l2 = companion_vis_label_2.clone();
             companion_state.subscribe(move || {
                 let cfg = comp_c.config();
                 head_c.set_visible(cfg.visible);
-                btn_c.set_visible(cfg.visible);
-                btn_c.set_tooltip_text(Some(&format!(
-                    "{} — Gulf AI Companion (click to chat)",
-                    cfg.display_name()
+                box_c.set_visible(cfg.visible);
+                let toggle_txt = if cfg.visible {
+                    "Hide Companion"
+                } else {
+                    "Show Companion"
+                };
+                vis_l1.set_text(toggle_txt);
+                vis_l2.set_text(toggle_txt);
+                box_c.set_tooltip_text(Some(&format!(
+                    "{} (Lv. {}) — Double-click to chat • Right-click for menu",
+                    cfg.display_name(),
+                    cfg.effective_level()
                 )));
                 if cfg.visible {
                     area_c.queue_draw();
@@ -609,6 +669,82 @@ fn spawn_detached(args: &[String]) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+fn attach_companion_popover<W: IsA<gtk::Widget>>(
+    target: &W,
+    companion_state: CompanionState,
+    on_open_studio: Rc<dyn Fn()>,
+    on_quick_timer: Rc<dyn Fn()>,
+) -> Label {
+    let popover = Popover::new();
+    popover.set_parent(target);
+    popover.set_position(PositionType::Top);
+    popover.set_has_arrow(true);
+    popover.set_autohide(true);
+    popover.add_css_class("companion-popover");
+
+    let menu_box = GtkBox::new(Orientation::Vertical, 4);
+    menu_box.add_css_class("companion-menu-box");
+
+    let studio_btn = Button::with_label("🎭 Open Studio");
+    studio_btn.add_css_class("companion-menu-btn");
+    {
+        let pop = popover.clone();
+        let cb = on_open_studio.clone();
+        studio_btn.connect_clicked(move |_| {
+            pop.popdown();
+            cb();
+        });
+    }
+
+    let timer_btn = Button::with_label("⏱ Quick 5m Timer");
+    timer_btn.add_css_class("companion-menu-btn");
+    {
+        let pop = popover.clone();
+        let cb = on_quick_timer.clone();
+        timer_btn.connect_clicked(move |_| {
+            pop.popdown();
+            cb();
+        });
+    }
+
+    let vis_label = Label::new(Some(if companion_state.is_visible() {
+        "Hide Companion"
+    } else {
+        "Show Companion"
+    }));
+    vis_label.set_halign(Align::Start);
+    let vis_btn = Button::new();
+    vis_btn.add_css_class("companion-menu-btn");
+    vis_btn.set_child(Some(&vis_label));
+    {
+        let pop = popover.clone();
+        let comp_c = companion_state.clone();
+        vis_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let mut cfg = comp_c.config();
+            cfg.visible = !cfg.visible;
+            comp_c.set_config(cfg, true);
+        });
+    }
+
+    menu_box.append(&studio_btn);
+    menu_box.append(&timer_btn);
+    menu_box.append(&vis_btn);
+    popover.set_child(Some(&menu_box));
+
+    let right_click = GestureClick::new();
+    right_click.set_button(3);
+    {
+        let pop = popover.clone();
+        right_click.connect_pressed(move |_, _, _, _| {
+            pop.popup();
+        });
+    }
+    target.add_controller(right_click);
+
+    vis_label
 }
 
 fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class: &str, active: bool) {

@@ -1,8 +1,11 @@
 mod ai_bar;
 mod ai_engine;
+mod chat_history;
 mod companion;
+mod companion_bubble;
 mod config;
 mod desktop_entries;
+mod follow_along;
 mod ipc;
 mod launcher;
 mod niri;
@@ -15,8 +18,11 @@ mod sysinfo;
 mod widgets;
 
 use ai_bar::AiBarOverlay;
+use ai_engine::FollowAlongAction;
 use companion::CompanionState;
+use companion_bubble::CompanionBubble;
 use desktop_entries::scan_desktop_entries;
+use follow_along::FollowAlongPill;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, Application, CssProvider};
 use gtk4 as gtk;
@@ -39,6 +45,7 @@ const STYLE_CSS: &str = include_str!("style.css");
 thread_local! {
     static COMMAND_DISPATCHER: RefCell<Option<Rc<dyn Fn(ShellCommand)>>> = const { RefCell::new(None) };
     static NIRI_DISPATCHER: RefCell<Option<Rc<dyn Fn(niri::NiriSnapshot)>>> = const { RefCell::new(None) };
+    static SELECTION_DISPATCHER: RefCell<Option<Rc<dyn Fn(String)>>> = const { RefCell::new(None) };
 }
 
 struct ShellController {
@@ -49,11 +56,15 @@ struct ShellController {
     shortcuts: ShortcutsOverlay,
     ai_bar: AiBarOverlay,
     osd: OsdPill,
+    follow_pill: FollowAlongPill,
+    _companion_bubble: CompanionBubble,
     active_overlay: RefCell<Option<OverlayKind>>,
 }
 
 impl ShellController {
     fn toggle_overlay(&self, kind: OverlayKind) {
+        self.follow_pill.hide_immediate();
+
         let current = *self.active_overlay.borrow();
         if current == Some(kind)
             || (current == Some(OverlayKind::FollowAlong) && kind == OverlayKind::Ai)
@@ -88,6 +99,41 @@ impl ShellController {
             OverlayKind::Ai => self.ai_bar.open(),
             OverlayKind::FollowAlong => self.ai_bar.open_follow_along(),
         }
+    }
+
+    fn open_studio(&self) {
+        self.follow_pill.hide_immediate();
+        let current = *self.active_overlay.borrow();
+        if let Some(prev) = current {
+            if !matches!(prev, OverlayKind::Ai | OverlayKind::FollowAlong) {
+                self.close_overlay_immediate(prev);
+            }
+        }
+        *self.active_overlay.borrow_mut() = Some(OverlayKind::Ai);
+        self.shelf.set_active_overlay(Some(OverlayKind::Ai));
+        self.ai_bar.open_studio();
+    }
+
+    fn open_follow_along_action(&self, text: String, action: FollowAlongAction) {
+        self.follow_pill.hide_immediate();
+        let current = *self.active_overlay.borrow();
+        if let Some(prev) = current {
+            if !matches!(prev, OverlayKind::Ai | OverlayKind::FollowAlong) {
+                self.close_overlay_immediate(prev);
+            }
+        }
+        *self.active_overlay.borrow_mut() = Some(OverlayKind::FollowAlong);
+        self.shelf
+            .set_active_overlay(Some(OverlayKind::FollowAlong));
+        self.ai_bar.open_follow_along_with_action(text, action);
+    }
+
+    fn handle_text_selection(&self, text: String) {
+        // Never show the floating selection pill when Gulf AI overlay is open/focused
+        if self.ai_bar.is_open() {
+            return;
+        }
+        self.follow_pill.show_for_selection(text);
     }
 
     fn clear_if_active(&self, kind: OverlayKind) {
@@ -217,27 +263,51 @@ fn load_css() {
 fn build_shell(app: &Application) {
     load_css();
     config::ensure_default_configs();
+    // Read and cache MemTotal once at startup
+    let _ = sysinfo::total_ram_gb();
 
     let companion_state = CompanionState::new();
+    let companion_bubble = CompanionBubble::new(app, &companion_state);
     let shared_entries = Rc::new(RefCell::new(scan_desktop_entries()));
     let controller_slot: Rc<RefCell<Option<Rc<ShellController>>>> = Rc::new(RefCell::new(None));
 
     // Shelf (with perched interactive 2D RPG Companion on ✦ Gulf AI)
     let shelf = {
-        let ctrl_slot = controller_slot.clone();
+        let ctrl_toggle = controller_slot.clone();
+        let ctrl_studio = controller_slot.clone();
+        let ctrl_timer = controller_slot.clone();
         BottomShelf::new(
             app,
             shared_entries.clone(),
             companion_state.clone(),
             move |kind| {
-                if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                if let Some(ctrl) = ctrl_toggle.borrow().as_ref() {
                     ctrl.toggle_overlay(kind);
+                }
+            },
+            move || {
+                if let Some(ctrl) = ctrl_studio.borrow().as_ref() {
+                    ctrl.open_studio();
+                }
+            },
+            move || {
+                if let Some(ctrl) = ctrl_timer.borrow().as_ref() {
+                    ctrl.ai_bar.start_quick_timer(5, None, true);
                 }
             },
         )
     };
 
     let osd = OsdPill::new(app);
+
+    let follow_pill = {
+        let ctrl_slot = controller_slot.clone();
+        FollowAlongPill::new(app, move |text, action| {
+            if let Some(ctrl) = ctrl_slot.borrow().as_ref() {
+                ctrl.open_follow_along_action(text, action);
+            }
+        })
+    };
 
     // Overlays
     let launcher = {
@@ -263,6 +333,7 @@ fn build_shell(app: &Application) {
         let shelf_for_lang = shelf.clone();
         ShortcutsOverlay::new(
             app,
+            companion_state.clone(),
             move || {
                 shelf_for_lang.refresh_language_now();
             },
@@ -280,7 +351,7 @@ fn build_shell(app: &Application) {
         let shelf_for_lang = shelf.clone();
         AiBarOverlay::new(
             app,
-            companion_state,
+            companion_state.clone(),
             move |kind| {
                 osd_c.show(kind);
             },
@@ -295,7 +366,7 @@ fn build_shell(app: &Application) {
         )
     };
 
-    widgets::build_desktop_widgets(app);
+    widgets::build_desktop_widgets(app, companion_state);
 
     let controller = Rc::new(ShellController {
         app: app.clone(),
@@ -305,6 +376,8 @@ fn build_shell(app: &Application) {
         shortcuts,
         ai_bar,
         osd,
+        follow_pill,
+        _companion_bubble: companion_bubble,
         active_overlay: RefCell::new(None),
     });
 
@@ -319,6 +392,11 @@ fn build_shell(app: &Application) {
     NIRI_DISPATCHER.with(|slot| {
         let shelf_c = shelf.clone();
         *slot.borrow_mut() = Some(Rc::new(move |snap| shelf_c.apply_niri_snapshot(snap)));
+    });
+
+    SELECTION_DISPATCHER.with(|slot| {
+        let ctrl = controller.clone();
+        *slot.borrow_mut() = Some(Rc::new(move |text| ctrl.handle_text_selection(text)));
     });
 
     // Start Unix socket IPC listener (0% CPU when idle)
@@ -338,6 +416,17 @@ fn build_shell(app: &Application) {
             NIRI_DISPATCHER.with(|slot| {
                 if let Some(cb) = slot.borrow().as_ref() {
                     cb(snap);
+                }
+            });
+        });
+    });
+
+    // Start event-driven primary selection watcher for automatic AI FollowAlong pill (0% CPU idle)
+    follow_along::start_selection_watcher(|text| {
+        glib::MainContext::default().invoke(move || {
+            SELECTION_DISPATCHER.with(|slot| {
+                if let Some(cb) = slot.borrow().as_ref() {
+                    cb(text);
                 }
             });
         });

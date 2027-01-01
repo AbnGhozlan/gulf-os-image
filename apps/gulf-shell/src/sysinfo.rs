@@ -2,6 +2,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+static TOTAL_RAM_GB_CACHE: OnceLock<f64> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetKind {
@@ -441,25 +444,37 @@ pub fn cpu_usage_percent(prev: CpuSample, cur: CpuSample) -> f64 {
     ((busy as f64 / delta_total as f64) * 100.0).clamp(0.0, 100.0)
 }
 
-/// Returns total physical RAM in GiB from `/proc/meminfo` (`MemTotal`).
+/// Returns total physical RAM in GiB from `/proc/meminfo` (`MemTotal`), cached once at startup.
 pub fn total_ram_gb() -> f64 {
-    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
-        return 0.0;
-    };
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if parts.next() == Some("MemTotal:") {
-            if let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
-                return val as f64 / (1024.0 * 1024.0);
+    *TOTAL_RAM_GB_CACHE.get_or_init(|| {
+        let Ok(text) = fs::read_to_string("/proc/meminfo") else {
+            return 0.0;
+        };
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("MemTotal:") {
+                if let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                    return val as f64 / (1024.0 * 1024.0);
+                }
             }
         }
-    }
-    0.0
+        0.0
+    })
 }
 
-/// Local Ollama requires ≥ 8 GB physical RAM (≥ 7.5 GiB reported in `MemTotal`).
+/// Gulf AI Offline requires ≥ 8 GB physical RAM (≥ 7.5 GiB reported in `MemTotal`).
 pub fn can_run_local_ollama() -> bool {
     total_ram_gb() >= 7.5
+}
+
+/// Sends a lightweight desktop notification via `notify-send` (non-blocking).
+pub fn send_notification(title: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", "Gulf AI", title, body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn statvfs_avail_gb(path: &std::ffi::CStr) -> Option<f64> {

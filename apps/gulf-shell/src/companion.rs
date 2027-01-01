@@ -1,5 +1,6 @@
 use crate::config::{self, CompanionConfig};
 use gtk::cairo::{self, LineCap, LineJoin};
+use gtk::glib;
 use gtk4 as gtk;
 use std::cell::RefCell;
 use std::f64::consts::PI;
@@ -11,6 +12,7 @@ pub enum CompanionMood {
     Idle,
     Thinking,
     Happy,
+    Worried,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +20,8 @@ pub struct AnimFrame {
     pub bob_y: f64,
     pub blinking: bool,
     pub mood: CompanionMood,
+    pub hovered: bool,
+    pub sleepy: bool,
     pub phase: f64,
 }
 
@@ -25,9 +29,12 @@ struct CompanionInner {
     config: CompanionConfig,
     last_mtime: Option<SystemTime>,
     mood: CompanionMood,
-    happy_until: Option<Instant>,
+    mood_until: Option<Instant>,
+    hovered: bool,
+    is_sleepy_night: bool,
     tick: u64,
     listeners: Vec<Rc<dyn Fn()>>,
+    speech_listeners: Vec<Rc<dyn Fn(&str)>>,
 }
 
 #[derive(Clone)]
@@ -35,18 +42,35 @@ pub struct CompanionState {
     inner: Rc<RefCell<CompanionInner>>,
 }
 
+fn check_sleepy_hour() -> bool {
+    glib::DateTime::now_local()
+        .map(|dt| {
+            let h = dt.hour();
+            (0..5).contains(&h)
+        })
+        .unwrap_or(false)
+}
+
 impl CompanionState {
     pub fn new() -> Self {
-        let cfg = config::load_companion_config();
+        let mut cfg = config::load_companion_config();
+        let eff_lvl = cfg.effective_level();
+        if cfg.level != eff_lvl {
+            cfg.level = eff_lvl;
+            config::save_companion_config(&cfg);
+        }
         let mtime = config::companion_config_mtime();
         Self {
             inner: Rc::new(RefCell::new(CompanionInner {
                 config: cfg,
                 last_mtime: mtime,
                 mood: CompanionMood::Idle,
-                happy_until: None,
+                mood_until: None,
+                hovered: false,
+                is_sleepy_night: check_sleepy_hour(),
                 tick: 0,
                 listeners: Vec::new(),
+                speech_listeners: Vec::new(),
             })),
         }
     }
@@ -106,27 +130,84 @@ impl CompanionState {
         }
     }
 
+    pub fn set_hovered(&self, hovered: bool) {
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            let diff = inner.hovered != hovered;
+            inner.hovered = hovered;
+            diff
+        };
+        if changed {
+            self.notify();
+        }
+    }
+
     pub fn set_mood(&self, mood: CompanionMood) {
         {
             let mut inner = self.inner.borrow_mut();
             inner.mood = mood;
-            inner.happy_until = if mood == CompanionMood::Happy {
-                Some(Instant::now() + Duration::from_millis(2400))
-            } else {
-                None
+            inner.mood_until = match mood {
+                CompanionMood::Happy => Some(Instant::now() + Duration::from_millis(2600)),
+                CompanionMood::Worried => Some(Instant::now() + Duration::from_millis(3800)),
+                _ => None,
             };
         }
         self.notify();
     }
 
+    pub fn say(&self, message: &str) {
+        if !self.is_visible() {
+            return;
+        }
+        let listeners: Vec<Rc<dyn Fn(&str)>> = self.inner.borrow().speech_listeners.clone();
+        for cb in listeners {
+            cb(message);
+        }
+    }
+
+    pub fn say_with_mood(&self, message: &str, mood: CompanionMood) {
+        self.set_mood(mood);
+        self.say(message);
+    }
+
+    /// Awards RPG XP and levels up every 50 XP, persisting to `companion.json`.
+    /// Returns `Some(new_level)` if the companion leveled up.
+    pub fn award_xp(&self, amount: u32) -> Option<u32> {
+        if amount == 0 {
+            return None;
+        }
+        let (cfg, leveled_up) = {
+            let inner = self.inner.borrow();
+            let mut cfg = inner.config.clone();
+            let old_lvl = cfg.effective_level();
+            cfg.xp = cfg.xp.saturating_add(amount);
+            let new_lvl = cfg.level.max((cfg.xp / 50) + 1);
+            cfg.level = new_lvl;
+            let up = if new_lvl > old_lvl {
+                Some(new_lvl)
+            } else {
+                None
+            };
+            (cfg, up)
+        };
+        self.set_config(cfg, true);
+        if let Some(lvl) = leveled_up {
+            self.say_with_mood(&format!("🎉 Level Up! Lv. {}", lvl), CompanionMood::Happy);
+        }
+        leveled_up
+    }
+
     pub fn advance_tick(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.tick = inner.tick.wrapping_add(1);
-        if inner.mood == CompanionMood::Happy {
-            if let Some(until) = inner.happy_until {
+        if inner.tick % 50 == 0 {
+            inner.is_sleepy_night = check_sleepy_hour();
+        }
+        if matches!(inner.mood, CompanionMood::Happy | CompanionMood::Worried) {
+            if let Some(until) = inner.mood_until {
                 if Instant::now() >= until {
                     inner.mood = CompanionMood::Idle;
-                    inner.happy_until = None;
+                    inner.mood_until = None;
                 }
             }
         }
@@ -140,18 +221,26 @@ impl CompanionState {
         let inner = self.inner.borrow();
         let t = inner.tick as f64;
         let mood = inner.mood;
+        let hovered = inner.hovered;
+        let sleepy = mood == CompanionMood::Idle && !hovered && inner.is_sleepy_night;
         let bob_y = match mood {
+            CompanionMood::Idle if sleepy => (t * 0.08).sin() * 0.85,
+            CompanionMood::Idle if hovered => (t * 0.24).sin() * 1.4,
             CompanionMood::Idle => (t * 0.14).sin() * 1.15,
             CompanionMood::Thinking => (t * 0.28).sin() * 1.35,
-            CompanionMood::Happy => -(t * 0.50).sin().abs() * 2.6,
+            CompanionMood::Happy => -(t * 0.50).sin().abs() * 2.8,
+            CompanionMood::Worried => (t * 0.65).sin() * 0.9,
         };
         // Natural blink every ~4 seconds (50 ticks @ 80ms = 4.0s, closed for 2 ticks = 160ms)
-        let blinking = mood == CompanionMood::Idle && (inner.tick % 50 >= 48);
+        let blinking =
+            mood == CompanionMood::Idle && !sleepy && !hovered && (inner.tick % 50 >= 48);
         let phase = t * 0.24;
         AnimFrame {
             bob_y,
             blinking,
             mood,
+            hovered,
+            sleepy,
             phase,
         }
     }
@@ -161,6 +250,13 @@ impl CompanionState {
         F: Fn() + 'static,
     {
         self.inner.borrow_mut().listeners.push(Rc::new(cb));
+    }
+
+    pub fn subscribe_speech<F>(&self, cb: F)
+    where
+        F: Fn(&str) + 'static,
+    {
+        self.inner.borrow_mut().speech_listeners.push(Rc::new(cb));
     }
 
     fn notify(&self) {
@@ -344,12 +440,25 @@ pub fn draw_companion(
     // 4. Chibi torso & outfit
     draw_outfit(cr, cx, body_y, &outfit);
 
-    // Little hands resting comfortably on lap / pill edge
+    // Little hands: left rests on lap, right waves cheerfully when hovered!
     cr.set_source_rgb(skin.0, skin.1, skin.2);
     cr.arc(cx - 7.8, body_y + 8.0, 2.2, 0.0, 2.0 * PI);
     let _ = cr.fill();
-    cr.arc(cx + 7.8, body_y + 8.0, 2.2, 0.0, 2.0 * PI);
-    let _ = cr.fill();
+    if frame.hovered && frame.mood != CompanionMood::Worried {
+        let wave = (frame.phase * 2.8).sin();
+        let wx = cx + 11.4 + wave * 1.7;
+        let wy = body_y + 0.5 + wave.abs() * 1.1;
+        // Little raised forearm stroke
+        cr.set_line_width(2.8);
+        cr.move_to(cx + 8.2, body_y + 5.2);
+        cr.line_to(wx, wy);
+        let _ = cr.stroke();
+        cr.arc(wx, wy, 2.25, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    } else {
+        cr.arc(cx + 7.8, body_y + 8.0, 2.2, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
 
     // 5. Ears
     cr.set_source_rgb(skin.0, skin.1, skin.2);
@@ -371,8 +480,10 @@ pub fn draw_companion(
     let _ = cr.restore();
 
     // 7. Rosy cheeks
-    let blush_alpha = if frame.mood == CompanionMood::Happy {
+    let blush_alpha = if frame.mood == CompanionMood::Happy || frame.hovered {
         0.52
+    } else if frame.mood == CompanionMood::Worried {
+        0.16
     } else {
         0.30
     };
@@ -406,10 +517,10 @@ pub fn draw_companion(
         outfit == "thobe",
     );
 
-    // 10. Accessory (glasses, headphones, visor)
-    draw_accessory(cr, cx, head_y, &accessory, frame.phase);
+    // 10. Accessory (glasses, headphones, visor, coffee, crown)
+    draw_accessory(cr, cx, head_y, body_y, &accessory, frame.phase);
 
-    // 11. Mood FX (Thinking sparkles / Happy star)
+    // 11. Mood FX (Thinking sparkles / Happy star / Worried sweat-drop / Sleepy crescent)
     match frame.mood {
         CompanionMood::Thinking => {
             let colors = [
@@ -434,6 +545,41 @@ pub fn draw_companion(
 
             cr.set_source_rgba(0.063, 0.725, 0.506, 0.90);
             draw_sparkle(cr, cx - 12.0, 7.6 - bob * 0.3, pulse * 0.62);
+            let _ = cr.fill();
+        }
+        CompanionMood::Worried => {
+            // Subtle blue sweat drop on temple
+            let drop_y = head_y - 3.0 + (frame.phase * 1.6).sin().abs() * 1.5;
+            cr.set_source_rgba(0.22, 0.64, 0.95, 0.92);
+            cr.move_to(cx + 11.4, drop_y - 2.4);
+            cr.curve_to(
+                cx + 13.0,
+                drop_y + 0.2,
+                cx + 12.8,
+                drop_y + 2.0,
+                cx + 11.4,
+                drop_y + 2.0,
+            );
+            cr.curve_to(
+                cx + 10.0,
+                drop_y + 2.0,
+                cx + 9.8,
+                drop_y + 0.2,
+                cx + 11.4,
+                drop_y - 2.4,
+            );
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        CompanionMood::Idle if frame.sleepy => {
+            // Tiny serene gold crescent moon floating during 00:00-05:00
+            let drift = (frame.phase * 0.5).sin() * 0.9;
+            let mx = cx + 13.2;
+            let my = 6.2 + drift;
+            cr.set_source_rgba(0.831, 0.686, 0.216, 0.92);
+            cr.arc(mx, my, 2.7, PI * 0.22, PI * 1.78);
+            cr.arc_negative(mx + 1.35, my - 0.35, 2.25, PI * 1.62, PI * 0.38);
+            cr.close_path();
             let _ = cr.fill();
         }
         CompanionMood::Idle => {}
@@ -563,6 +709,37 @@ fn draw_face(cr: &cairo::Context, cx: f64, head_y: f64, frame: AnimFrame) {
             cr.arc(rx, eye_y + 0.8, 2.0, PI * 1.15, PI * 1.85);
             let _ = cr.stroke();
         }
+        CompanionMood::Worried => {
+            // Wide worried eyes + tilted concerned brows
+            cr.set_source_rgb(0.08, 0.12, 0.18);
+            cr.arc(lx, eye_y + 0.3, 1.9, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(rx, eye_y + 0.3, 1.9, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+            cr.arc(lx - 0.5, eye_y - 0.2, 0.65, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(rx - 0.5, eye_y - 0.2, 0.65, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+
+            cr.set_source_rgb(0.12, 0.16, 0.22);
+            cr.set_line_width(1.15);
+            cr.move_to(lx - 2.2, eye_y - 2.2);
+            cr.line_to(lx + 1.6, eye_y - 3.3);
+            cr.move_to(rx + 2.2, eye_y - 2.2);
+            cr.line_to(rx - 1.6, eye_y - 3.3);
+            let _ = cr.stroke();
+        }
+        _ if frame.sleepy => {
+            // Relaxed half-closed sleepy eyes (00:00 - 05:00)
+            cr.set_source_rgb(0.09, 0.14, 0.20);
+            cr.set_line_width(1.45);
+            cr.arc(lx, eye_y - 0.4, 2.0, PI * 0.12, PI * 0.88);
+            let _ = cr.stroke();
+            cr.arc(rx, eye_y - 0.4, 2.0, PI * 0.12, PI * 0.88);
+            let _ = cr.stroke();
+        }
         _ if frame.blinking => {
             // Gentle closed blink curves
             cr.set_source_rgb(0.09, 0.14, 0.20);
@@ -621,9 +798,24 @@ fn draw_face(cr: &cairo::Context, cx: f64, head_y: f64, frame: AnimFrame) {
             cr.arc(cx + 0.5, head_y + 5.2, 1.1, 0.0, 2.0 * PI);
             let _ = cr.stroke();
         }
+        CompanionMood::Worried => {
+            // Small concerned frown
+            cr.arc(cx, head_y + 6.4, 2.0, PI * 1.20, PI * 1.80);
+            let _ = cr.stroke();
+        }
         CompanionMood::Happy => {
             // Bright cheerful smile
             cr.arc(cx, head_y + 4.3, 2.7, PI * 0.12, PI * 0.88);
+            let _ = cr.stroke();
+        }
+        CompanionMood::Idle if frame.hovered => {
+            // Cheerful hover grin
+            cr.arc(cx, head_y + 4.1, 2.8, PI * 0.10, PI * 0.90);
+            let _ = cr.stroke();
+        }
+        CompanionMood::Idle if frame.sleepy => {
+            // Peaceful tiny sleepy sigh
+            cr.arc(cx, head_y + 5.2, 0.85, 0.0, 2.0 * PI);
             let _ = cr.stroke();
         }
         CompanionMood::Idle => {
@@ -829,7 +1021,14 @@ fn draw_hair(
     }
 }
 
-fn draw_accessory(cr: &cairo::Context, cx: f64, head_y: f64, accessory: &str, phase: f64) {
+fn draw_accessory(
+    cr: &cairo::Context,
+    cx: f64,
+    head_y: f64,
+    body_y: f64,
+    accessory: &str,
+    phase: f64,
+) {
     match accessory {
         "glasses" => {
             let eye_y = head_y + 0.8;
@@ -898,6 +1097,86 @@ fn draw_accessory(cr: &cairo::Context, cx: f64, head_y: f64, accessory: &str, ph
             cr.move_to(cx - 2.2, eye_y - 1.4);
             cr.line_to(cx - 0.6, eye_y + 0.4);
             let _ = cr.stroke();
+        }
+        "coffee" => {
+            // Warm Gulf coffee cup held at the companion's left side (unlocked at Lv. 2)
+            let cup_x = cx - 15.2;
+            let cup_y = body_y + 3.4;
+
+            // Cup handle
+            cr.set_source_rgb(0.95, 0.97, 0.98);
+            cr.set_line_width(1.2);
+            cr.arc(cup_x + 0.2, cup_y + 3.0, 1.6, PI * 0.5, PI * 1.5);
+            let _ = cr.stroke();
+
+            // Ceramic cup body
+            cr.set_source_rgb(0.98, 0.98, 0.99);
+            draw_rounded_rect(cr, cup_x, cup_y, 6.2, 6.2, 1.5);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.09, 0.15, 0.22, 0.28);
+            cr.set_line_width(0.75);
+            let _ = cr.stroke();
+
+            // Emerald sleeve band
+            cr.set_source_rgb(0.063, 0.725, 0.506);
+            draw_rounded_rect(cr, cup_x + 0.4, cup_y + 2.1, 5.4, 2.2, 0.6);
+            let _ = cr.fill();
+
+            // Rising gentle steam wisps
+            let sway = (phase * 1.3).sin() * 0.8;
+            cr.set_source_rgba(0.96, 0.99, 1.0, 0.75);
+            cr.set_line_width(0.9);
+            cr.move_to(cup_x + 2.0, cup_y - 0.8);
+            cr.curve_to(
+                cup_x + 1.2 + sway,
+                cup_y - 2.6,
+                cup_x + 2.8 - sway,
+                cup_y - 3.8,
+                cup_x + 2.1,
+                cup_y - 5.2,
+            );
+            cr.move_to(cup_x + 4.3, cup_y - 0.8);
+            cr.curve_to(
+                cup_x + 3.6 - sway,
+                cup_y - 2.4,
+                cup_x + 5.0 + sway,
+                cup_y - 3.6,
+                cup_x + 4.2,
+                cup_y - 4.9,
+            );
+            let _ = cr.stroke();
+        }
+        "crown" => {
+            // Gleaming Gulf gold miniature crown perched atop the head (unlocked at Lv. 3)
+            let cy = head_y - 11.4;
+            cr.set_source_rgb(0.831, 0.686, 0.216); // Gulf gold
+            cr.move_to(cx - 5.6, cy + 2.6);
+            cr.line_to(cx - 6.2, cy - 2.4);
+            cr.line_to(cx - 2.6, cy + 0.2);
+            cr.line_to(cx, cy - 3.6);
+            cr.line_to(cx + 2.6, cy + 0.2);
+            cr.line_to(cx + 6.2, cy - 2.4);
+            cr.line_to(cx + 5.6, cy + 2.6);
+            cr.close_path();
+            let _ = cr.fill_preserve();
+
+            cr.set_source_rgb(0.58, 0.44, 0.08);
+            cr.set_line_width(0.8);
+            let _ = cr.stroke();
+
+            // Center emerald jewel
+            cr.set_source_rgb(0.063, 0.725, 0.506);
+            cr.arc(cx, cy + 0.7, 1.15, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+
+            // Crown tip pearls
+            cr.set_source_rgb(1.0, 0.96, 0.78);
+            cr.arc(cx, cy - 3.7, 0.85, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(cx - 6.2, cy - 2.5, 0.75, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(cx + 6.2, cy - 2.5, 0.75, 0.0, 2.0 * PI);
+            let _ = cr.fill();
         }
         _ => {}
     }

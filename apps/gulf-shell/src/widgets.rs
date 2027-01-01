@@ -1,3 +1,4 @@
+use crate::companion::{CompanionMood, CompanionState};
 use crate::sysinfo::{self, CpuSample};
 use gtk::cairo::LineCap;
 use gtk::prelude::*;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const OPEN_METEO_URL: &str =
     "https://api.open-meteo.com/v1/forecast?latitude=26.2285&longitude=50.5860&current_weather=true";
@@ -51,11 +52,13 @@ fn default_is_day() -> i32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TaskItem {
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     checked: bool,
 }
 
-pub fn build_desktop_widgets(app: &Application) {
+pub fn build_desktop_widgets(app: &Application, companion: CompanionState) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Gulf OS Widgets")
@@ -78,8 +81,8 @@ pub fn build_desktop_widgets(app: &Application) {
 
     let clock_card = build_clock_card();
     let weather_card = build_weather_card();
-    let stats_card = build_stats_card();
-    let tasks_card = build_tasks_card();
+    let stats_card = build_stats_card(companion.clone());
+    let tasks_card = build_tasks_card(companion);
 
     stack.append(&clock_card);
     stack.append(&weather_card);
@@ -238,7 +241,7 @@ fn weather_code_info(code: i32, is_day: bool) -> (&'static str, &'static str) {
 // Card 3: System Stats (Cairo RAM ring + RAM / CPU / Storage)
 // ============================================================================
 
-fn build_stats_card() -> GtkBox {
+fn build_stats_card(companion: CompanionState) -> GtkBox {
     let card = GtkBox::new(Orientation::Horizontal, 14);
     card.add_css_class("widget-card");
     card.add_css_class("widget-stats-card");
@@ -246,6 +249,7 @@ fn build_stats_card() -> GtkBox {
 
     let ram_percent = Rc::new(Cell::new(0.0_f64));
     let prev_cpu: Rc<Cell<Option<CpuSample>>> = Rc::new(Cell::new(sysinfo::read_cpu_sample()));
+    let last_ram_warn: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
 
     let ring_overlay = Overlay::new();
     ring_overlay.set_valign(Align::Center);
@@ -320,6 +324,8 @@ fn build_stats_card() -> GtkBox {
     let refresh_stats = {
         let ram_pct_c = ram_percent.clone();
         let prev_cpu_c = prev_cpu.clone();
+        let last_warn_c = last_ram_warn.clone();
+        let comp_c = companion.clone();
         let ring_area_c = ring_area.clone();
         let ring_pct_lbl = ring_pct_label.clone();
         let ram_lbl = ram_label.clone();
@@ -335,6 +341,26 @@ fn build_stats_card() -> GtkBox {
                 ram.used_mb, ram.total_mb, ram.percent
             )));
             ring_area_c.queue_draw();
+
+            // Throttled >85% RAM warning on the 2D Companion (at most once every 5 minutes)
+            if ram.percent > 85.0 {
+                let now = Instant::now();
+                let should_warn = match last_warn_c.get() {
+                    None => true,
+                    Some(prev) => now.duration_since(prev) >= Duration::from_secs(300),
+                };
+                if should_warn {
+                    last_warn_c.set(Some(now));
+                    comp_c.say_with_mood("RAM is high!", CompanionMood::Worried);
+                }
+            } else if ram.percent < 75.0 {
+                // Allow re-warning promptly once memory recovers and spikes again later
+                if let Some(prev) = last_warn_c.get() {
+                    if Instant::now().duration_since(prev) >= Duration::from_secs(60) {
+                        last_warn_c.set(None);
+                    }
+                }
+            }
 
             if let Some(cur_cpu) = sysinfo::read_cpu_sample() {
                 let pct = if let Some(prev) = prev_cpu_c.get() {
@@ -409,7 +435,7 @@ fn save_tasks(tasks: &[TaskItem]) {
     }
 }
 
-fn build_tasks_card() -> GtkBox {
+fn build_tasks_card(companion: CompanionState) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 8);
     card.add_css_class("widget-card");
     card.add_css_class("widget-tasks-card");
@@ -459,6 +485,7 @@ fn build_tasks_card() -> GtkBox {
 
         let tasks_c = tasks.clone();
         let update_cnt_c = update_count.clone();
+        let comp_c = companion.clone();
         check.connect_toggled(move |btn| {
             let active = btn.is_active();
             if active {
@@ -466,14 +493,27 @@ fn build_tasks_card() -> GtkBox {
             } else {
                 btn.remove_css_class("task-done");
             }
-            {
+            let remaining = {
                 let mut list = tasks_c.borrow_mut();
                 if let Some(item) = list.get_mut(idx) {
                     item.checked = active;
                 }
                 save_tasks(&list);
-            }
+                list.iter().filter(|t| !t.checked).count()
+            };
             update_cnt_c();
+
+            if active {
+                let leveled_up = comp_c.award_xp(10).is_some();
+                if !leveled_up {
+                    let msg = if remaining == 0 {
+                        "All tasks done! 🎉".to_string()
+                    } else {
+                        format!("Nice! {} left", remaining)
+                    };
+                    comp_c.say_with_mood(&msg, CompanionMood::Happy);
+                }
+            }
         });
 
         list_box.append(&check);

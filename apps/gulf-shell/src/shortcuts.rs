@@ -1,3 +1,4 @@
+use crate::companion::{CompanionMood, CompanionState};
 use crate::niri;
 use crate::overlays::{CardAnchor, OverlayHost};
 use crate::sysinfo;
@@ -20,7 +21,12 @@ pub struct ShortcutsOverlay {
 }
 
 impl ShortcutsOverlay {
-    pub fn new<F, L>(app: &Application, on_language_switched: L, on_close_notify: F) -> Self
+    pub fn new<F, L>(
+        app: &Application,
+        companion: CompanionState,
+        on_language_switched: L,
+        on_close_notify: F,
+    ) -> Self
     where
         F: Fn() + 'static,
         L: Fn() + 'static,
@@ -123,10 +129,13 @@ impl ShortcutsOverlay {
         // 1. Screenshot
         {
             let host_c = host.clone();
+            let comp_c = companion.clone();
             btn_screenshot.connect_clicked(move |_| {
                 host_c.close();
-                glib::timeout_add_local_once(Duration::from_millis(210), || {
+                let comp_done = comp_c.clone();
+                glib::timeout_add_local_once(Duration::from_millis(210), move || {
                     niri::run_action(&["screenshot"]);
+                    comp_done.say_with_mood("Screenshot saved!", CompanionMood::Happy);
                 });
             });
         }
@@ -159,9 +168,14 @@ impl ShortcutsOverlay {
         {
             let host_c = host.clone();
             let on_lang_c = on_lang.clone();
+            let comp_c = companion.clone();
             btn_language.connect_clicked(move |_| {
                 niri::switch_layout_next();
                 on_lang_c();
+                if let Some(layouts) = niri::query_keyboard_layouts() {
+                    let (code, _) = niri::short_layout_code(&layouts);
+                    comp_c.say(&format!("Switched to {}", code));
+                }
                 host_c.close();
             });
         }

@@ -15,7 +15,7 @@ pub enum FollowAlongAction {
 impl FollowAlongAction {
     pub fn label(self) -> &'static str {
         match self {
-            FollowAlongAction::Translate => "Translate (AR/EN)",
+            FollowAlongAction::Translate => "Translate",
             FollowAlongAction::Summarize => "Summarize",
             FollowAlongAction::Explain => "Explain",
             FollowAlongAction::Rewrite => "Rewrite",
@@ -45,6 +45,12 @@ impl FollowAlongAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatTurn {
+    pub role: String, // "user" | "assistant"
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopCommand {
     SetVolume(u32),
     AdjustVolume(i32),
@@ -53,6 +59,7 @@ pub enum DesktopCommand {
     Screenshot,
     SwitchLanguage,
     Lock,
+    Timer { minutes: u32, label: Option<String> },
 }
 
 fn normalize_arabic_digits(input: &str) -> String {
@@ -86,7 +93,94 @@ fn extract_u32(input: &str) -> Option<u32> {
     None
 }
 
-/// Parses Yura-style local desktop commands in English and Arabic before sending to an LLM.
+fn parse_timer_command(cleaned: &str) -> Option<DesktopCommand> {
+    let normalized = normalize_arabic_digits(cleaned);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let first_lower = tokens[0].to_ascii_lowercase();
+    let mut idx = 1usize;
+
+    let is_timer = matches!(
+        first_lower.as_str(),
+        "timer" | "remind" | "reminder" | "مؤقت" | "منبه" | "تذكير" | "ذكرني"
+    );
+    if !is_timer {
+        return None;
+    }
+
+    // Optional filler words: "remind me in 5m coffee" / "timer for 5m coffee"
+    while idx < tokens.len() {
+        let w = tokens[idx].to_ascii_lowercase();
+        if matches!(w.as_str(), "me" | "in" | "for" | "بعد" | "لمدة") {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+
+    if idx >= tokens.len() {
+        return None;
+    }
+
+    let dur_tok = tokens[idx];
+    let dur_lower = dur_tok.to_ascii_lowercase();
+    let digit_prefix: String = dur_lower
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let minutes_raw = digit_prefix.parse::<u32>().ok()?;
+    let unit_suffix = &dur_lower[digit_prefix.len()..];
+
+    // Accept bare number or minute suffixes (m, min, mins, minute, minutes, د)
+    if !unit_suffix.is_empty()
+        && !matches!(
+            unit_suffix,
+            "m" | "min" | "mins" | "minute" | "minutes" | "د" | "دقيقة" | "دقائق"
+        )
+    {
+        return None;
+    }
+
+    idx += 1;
+    // Skip separate unit word if present (e.g. "timer 5 min coffee" or "مؤقت 5 دقائق قهوة")
+    if idx < tokens.len() {
+        let next_w = tokens[idx].to_ascii_lowercase();
+        if matches!(
+            next_w.as_str(),
+            "m" | "min" | "mins" | "minute" | "minutes" | "د" | "دقيقة" | "دقائق" | "دقايق"
+        ) {
+            idx += 1;
+        }
+    }
+    // Optional connector ("to", "for", "about", "ل")
+    if idx < tokens.len() {
+        let next_w = tokens[idx].to_ascii_lowercase();
+        if matches!(next_w.as_str(), "to" | "for" | "about" | "ل") {
+            idx += 1;
+        }
+    }
+
+    let label = if idx < tokens.len() {
+        let joined = tokens[idx..].join(" ").trim().to_string();
+        if joined.is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    } else {
+        None
+    };
+
+    Some(DesktopCommand::Timer {
+        minutes: minutes_raw.clamp(1, 720),
+        label,
+    })
+}
+
+/// Parses local desktop commands in English and Arabic before sending to an LLM.
 /// Keeps matching concise so regular AI questions are not hijacked.
 pub fn parse_desktop_command(raw: &str) -> Option<DesktopCommand> {
     let cleaned = raw.trim().trim_start_matches('/').trim();
@@ -95,6 +189,13 @@ pub fn parse_desktop_command(raw: &str) -> Option<DesktopCommand> {
     }
     let lower = cleaned.to_ascii_lowercase();
     let word_count = lower.split_whitespace().count();
+
+    // 0. Quick Timer / Reminder (`timer 5m coffee`, `remind 10m standup`, `مؤقت 5`)
+    if word_count <= 10 {
+        if let Some(cmd) = parse_timer_command(cleaned) {
+            return Some(cmd);
+        }
+    }
 
     // 1. Lock screen
     if matches!(
@@ -216,37 +317,30 @@ pub struct AiResponse {
     pub provider_name: String,
     pub text: String,
     pub is_error: bool,
-    pub ram_guard_notice: Option<String>,
 }
 
-/// Runs a blocking AI request via `curl -s --max-time 30` (intended to be called from `std::thread`).
+/// Runs a blocking multi-turn AI request via `curl -s --max-time 30` (intended for `std::thread`).
 pub fn execute_query(
     mut cfg: AiConfig,
     companion: &CompanionConfig,
+    history: &[ChatTurn],
     user_prompt: &str,
 ) -> AiResponse {
     let mut active = cfg.active_provider();
-    let mut ram_guard_notice: Option<String> = None;
 
-    // 8 GB RAM Protection Rule (< 7.5 GiB MemTotal disables local Ollama)
+    // 8 GB RAM Protection Rule (< 7.5 GiB MemTotal disables Gulf AI Offline)
     if active == AiProvider::Ollama && !sysinfo::can_run_local_ollama() {
-        let total = sysinfo::total_ram_gb();
         let fallback = cfg.preferred_cloud_provider();
         cfg.set_provider(fallback);
         active = fallback;
-        ram_guard_notice = Some(format!(
-            "Local Ollama requires ≥8 GB RAM ({:.1} GB detected); using Cloud provider ({}).",
-            total,
-            fallback.display_name()
-        ));
     }
 
     let system_prompt = companion.build_system_prompt();
 
     let result = match active {
-        AiProvider::Gemini => call_gemini(&cfg, &system_prompt, user_prompt),
-        AiProvider::Groq => call_groq(&cfg, &system_prompt, user_prompt),
-        AiProvider::Ollama => call_ollama(&cfg, &system_prompt, user_prompt),
+        AiProvider::Gemini => call_gemini(&cfg, &system_prompt, history, user_prompt),
+        AiProvider::Groq => call_groq(&cfg, &system_prompt, history, user_prompt),
+        AiProvider::Ollama => call_ollama(&cfg, &system_prompt, history, user_prompt),
     };
 
     match result {
@@ -254,13 +348,11 @@ pub fn execute_query(
             provider_name: active.display_name().to_string(),
             text,
             is_error: false,
-            ram_guard_notice,
         },
         Err(err) => AiResponse {
             provider_name: active.display_name().to_string(),
             text: err,
             is_error: true,
-            ram_guard_notice,
         },
     }
 }
@@ -314,11 +406,16 @@ fn curl_post_json(url: &str, bearer: Option<&str>, body: &Value) -> Result<Value
     })
 }
 
-fn call_gemini(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<String, String> {
+fn call_gemini(
+    cfg: &AiConfig,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    user_prompt: &str,
+) -> Result<String, String> {
     let key = cfg.gemini_api_key.trim();
     if key.is_empty() {
         return Err(
-            "Gemini API key is missing.\n\nAdd your key in ~/.config/gulf-os/ai.json:\n  \"gemini_api_key\": \"YOUR_API_KEY\"\n\nCreate a free key at aistudio.google.com — changes apply immediately without restarting."
+            "Gulf AI Online API key is missing.\n\nAdd your key in ~/.config/gulf-os/ai.json:\n  \"gemini_api_key\": \"YOUR_API_KEY\"\n\nChanges apply immediately without restarting."
                 .to_string(),
         );
     }
@@ -334,14 +431,32 @@ fn call_gemini(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result
         model, key
     );
 
+    let mut contents: Vec<Value> = Vec::with_capacity(history.len() + 1);
+    for turn in history {
+        let trimmed = turn.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = if turn.role == "assistant" {
+            "model"
+        } else {
+            "user"
+        };
+        contents.push(json!({
+            "role": role,
+            "parts": [{ "text": trimmed }]
+        }));
+    }
+    contents.push(json!({
+        "role": "user",
+        "parts": [{ "text": user_prompt }]
+    }));
+
     let body = json!({
         "system_instruction": {
             "parts": [{ "text": system_prompt }]
         },
-        "contents": [{
-            "role": "user",
-            "parts": [{ "text": user_prompt }]
-        }]
+        "contents": contents
     });
 
     let resp = curl_post_json(&url, None, &body)?;
@@ -351,7 +466,7 @@ fn call_gemini(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result
         .and_then(|e| e.get("message"))
         .and_then(|m| m.as_str())
     {
-        return Err(format!("Gemini API error: {}", msg));
+        return Err(format!("Gulf AI Online error: {}", msg));
     }
 
     let parts = resp
@@ -374,14 +489,19 @@ fn call_gemini(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result
         }
     }
 
-    Err("Gemini returned an empty response.".to_string())
+    Err("Gulf AI Online returned an empty response.".to_string())
 }
 
-fn call_groq(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<String, String> {
+fn call_groq(
+    cfg: &AiConfig,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    user_prompt: &str,
+) -> Result<String, String> {
     let key = cfg.groq_api_key.trim();
     if key.is_empty() {
         return Err(
-            "Groq API key is missing.\n\nAdd your key in ~/.config/gulf-os/ai.json:\n  \"groq_api_key\": \"YOUR_API_KEY\"\n\nCreate a key at console.groq.com — changes apply immediately without restarting."
+            "Gulf AI Online API key is missing.\n\nAdd your key in ~/.config/gulf-os/ai.json:\n  \"groq_api_key\": \"YOUR_API_KEY\"\n\nChanges apply immediately without restarting."
                 .to_string(),
         );
     }
@@ -393,12 +513,25 @@ fn call_groq(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<S
     };
 
     let url = "https://api.groq.com/openai/v1/chat/completions";
+    let mut messages: Vec<Value> = Vec::with_capacity(history.len() + 2);
+    messages.push(json!({ "role": "system", "content": system_prompt }));
+    for turn in history {
+        let trimmed = turn.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = if turn.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        messages.push(json!({ "role": role, "content": trimmed }));
+    }
+    messages.push(json!({ "role": "user", "content": user_prompt }));
+
     let body = json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_prompt }
-        ]
+        "messages": messages
     });
 
     let resp = curl_post_json(url, Some(key), &body)?;
@@ -408,7 +541,7 @@ fn call_groq(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<S
         .and_then(|e| e.get("message"))
         .and_then(|m| m.as_str())
     {
-        return Err(format!("Groq API error: {}", msg));
+        return Err(format!("Gulf AI Online error: {}", msg));
     }
 
     if let Some(content) = resp
@@ -425,10 +558,15 @@ fn call_groq(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<S
         }
     }
 
-    Err("Groq returned an empty response.".to_string())
+    Err("Gulf AI Online returned an empty response.".to_string())
 }
 
-fn call_ollama(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<String, String> {
+fn call_ollama(
+    cfg: &AiConfig,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    user_prompt: &str,
+) -> Result<String, String> {
     let base = cfg.ollama_url.trim().trim_end_matches('/');
     let base = if base.is_empty() {
         "http://127.0.0.1:11434"
@@ -441,31 +579,51 @@ fn call_ollama(cfg: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result
         cfg.ollama_model.trim()
     };
 
-    let url = format!("{}/api/generate", base);
+    let url = format!("{}/api/chat", base);
+    let mut messages: Vec<Value> = Vec::with_capacity(history.len() + 2);
+    messages.push(json!({ "role": "system", "content": system_prompt }));
+    for turn in history {
+        let trimmed = turn.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = if turn.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        messages.push(json!({ "role": role, "content": trimmed }));
+    }
+    messages.push(json!({ "role": "user", "content": user_prompt }));
+
     let body = json!({
         "model": model,
-        "system": system_prompt,
-        "prompt": user_prompt,
+        "messages": messages,
         "stream": false
     });
 
     let resp = curl_post_json(&url, None, &body).map_err(|_| {
         format!(
-            "Could not connect to local Ollama at {}.\nStart Ollama (`ollama serve`) and ensure model `{}` is pulled, or switch to Gemini / Groq.",
+            "Could not connect to Gulf AI Offline at {}.\nMake sure the local AI service is running with model `{}`, or switch to Gulf AI Online.",
             base, model
         )
     })?;
 
     if let Some(err) = resp.get("error").and_then(|e| e.as_str()) {
-        return Err(format!("Ollama error: {}", err));
+        return Err(format!("Gulf AI Offline error: {}", err));
     }
 
-    if let Some(text) = resp.get("response").and_then(|r| r.as_str()) {
+    if let Some(text) = resp
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|r| r.as_str())
+        .or_else(|| resp.get("response").and_then(|r| r.as_str()))
+    {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
         }
     }
 
-    Err("Ollama returned an empty response.".to_string())
+    Err("Gulf AI Offline returned an empty response.".to_string())
 }

@@ -22,33 +22,20 @@ impl AiProvider {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            AiProvider::Gemini => "Gemini",
-            AiProvider::Groq => "Groq",
-            AiProvider::Ollama => "Ollama",
+            AiProvider::Gemini | AiProvider::Groq => "Gulf AI Online",
+            AiProvider::Ollama => "Gulf AI Offline",
         }
     }
 
-    pub fn badge_label(self) -> &'static str {
-        match self {
-            AiProvider::Gemini => "✦ Gemini",
-            AiProvider::Groq => "⚡ Groq",
-            AiProvider::Ollama => "◎ Ollama",
-        }
+    pub fn is_online(self) -> bool {
+        matches!(self, AiProvider::Gemini | AiProvider::Groq)
     }
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "groq" => AiProvider::Groq,
-            "ollama" | "local" => AiProvider::Ollama,
+            "ollama" | "local" | "offline" => AiProvider::Ollama,
             _ => AiProvider::Gemini,
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            AiProvider::Gemini => AiProvider::Groq,
-            AiProvider::Groq => AiProvider::Ollama,
-            AiProvider::Ollama => AiProvider::Gemini,
         }
     }
 }
@@ -147,6 +134,9 @@ fn default_education() -> String {
 fn default_tone() -> String {
     "friendly".to_string()
 }
+fn default_level() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CompanionConfig {
@@ -168,6 +158,10 @@ pub struct CompanionConfig {
     pub education: String,
     #[serde(default = "default_tone")]
     pub tone: String,
+    #[serde(default)]
+    pub xp: u32,
+    #[serde(default = "default_level")]
+    pub level: u32,
 }
 
 impl Default for CompanionConfig {
@@ -182,11 +176,21 @@ impl Default for CompanionConfig {
             accessory: default_accessory(),
             education: default_education(),
             tone: default_tone(),
+            xp: 0,
+            level: default_level(),
         }
     }
 }
 
 impl CompanionConfig {
+    pub fn effective_level(&self) -> u32 {
+        self.level.max((self.xp / 50) + 1)
+    }
+
+    pub fn xp_in_current_level(&self) -> u32 {
+        self.xp % 50
+    }
+
     pub fn display_name(&self) -> &str {
         let trimmed = self.name.trim();
         if trimmed.is_empty() {
@@ -238,6 +242,10 @@ pub fn ai_config_path() -> PathBuf {
 
 pub fn companion_config_path() -> PathBuf {
     config_dir().join("companion.json")
+}
+
+pub fn chats_config_path() -> PathBuf {
+    config_dir().join("chats.json")
 }
 
 pub fn ensure_default_configs() {
