@@ -11,8 +11,7 @@ if [[ ! -f "${USER_CONF}" ]] || ! grep -q "gulf-os-managed" "${USER_CONF}"; then
     cp -f "${DEFAULT_CONF}" "${USER_CONF}"
 fi
 
-if command -v niri-session >/dev/null 2>&1; then
-    exec niri-session
-else
-    exec niri
-fi
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=niri
+
+exec niri --session
