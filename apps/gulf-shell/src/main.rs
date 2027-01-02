@@ -41,10 +41,27 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 const STYLE_CSS: &str = include_str!("style.css");
+
+static SIGUSR1_PENDING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_sigusr1(_sig: libc::c_int) {
+    SIGUSR1_PENDING.store(true, Ordering::Release);
+}
+
+fn install_sigusr1_handler() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_sigusr1 as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
+    }
+}
 
 thread_local! {
     static COMMAND_DISPATCHER: RefCell<Option<Rc<dyn Fn(ShellCommand)>>> = const { RefCell::new(None) };
@@ -531,6 +548,19 @@ fn build_shell(app: &Application) {
         let ctrl = controller.clone();
         *slot.borrow_mut() = Some(Rc::new(move |cmd| ctrl.handle_command(cmd)));
     });
+
+    // Install SIGUSR1 handler (`pkill -USR1 -x gulf-shell` / `gulf-super-tap`)
+    // to toggle the Googlebook All-Apps Grid cleanly without spawning extra processes.
+    install_sigusr1_handler();
+    {
+        let ctrl_sig = controller.clone();
+        glib::timeout_add_local(Duration::from_millis(40), move || {
+            if SIGUSR1_PENDING.swap(false, Ordering::AcqRel) {
+                ctrl_sig.toggle_overlay(OverlayKind::Launcher);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     NIRI_DISPATCHER.with(|slot| {
         let shelf_c = shelf.clone();

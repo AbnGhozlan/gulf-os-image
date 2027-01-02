@@ -1,8 +1,8 @@
 use crate::companion::{self, CompanionState};
 use crate::config::AppearanceConfig;
-use crate::desktop_entries::{build_icon_image, find_entry_for_app_id, DesktopEntry};
+use crate::desktop_entries::{build_icon_image, find_entry_for_app_id, spawn_detached, DesktopEntry};
 use crate::ipc::OverlayKind;
-use crate::niri::{self, KeyboardLayouts, NiriSnapshot, NiriWindow};
+use crate::niri::{self, KeyboardLayouts, NiriSnapshot, NiriWindow, NiriWorkspace, MINIMIZED_WORKSPACE_NAME};
 use crate::sysinfo::{self, NetKind};
 use gtk::prelude::*;
 use gtk::{
@@ -13,9 +13,12 @@ use gtk::{
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
-use std::process::{Command, Stdio};
+use std::collections::HashSet;
+use std::fs;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const SEARCH_CLOSE_DEBOUNCE_MS: u64 = 240;
 
 struct PinnedApp {
     name: &'static str,
@@ -45,11 +48,150 @@ const PINNED_APPS: &[PinnedApp] = &[
     },
 ];
 
+/// Returns `true` for app IDs that must never appear as running icons in the Dock.
+pub fn is_dock_excluded_app_id(app_id: Option<&str>) -> bool {
+    let Some(raw) = app_id else {
+        return false;
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "gulf-launcher" || lower == "org.gulfos.launcher"
+}
+
+/// Filters out excluded overlay/launcher windows from the Dock window list.
+pub fn filter_dock_windows(windows: &[NiriWindow]) -> Vec<&NiriWindow> {
+    windows
+        .iter()
+        .filter(|w| !is_dock_excluded_app_id(w.app_id.as_deref()))
+        .collect()
+}
+
+/// Extracts the single-character process state from `/proc/<pid>/stat` (handles spaces/parens).
+pub fn parse_proc_stat_state(stat_line: &str) -> Option<char> {
+    let (_, after_comm) = stat_line.rsplit_once(')')?;
+    after_comm.chars().find(|c| !c.is_whitespace())
+}
+
+/// Returns `true` only for live process states (rejects zombies `Z` and dead `X`/`x`).
+pub fn is_live_proc_state(state: char) -> bool {
+    !matches!(state, 'Z' | 'X' | 'x')
+}
+
+fn find_live_pids_by_comm(comm_name: &str) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let dir = entry.path();
+        let Ok(comm) = fs::read_to_string(dir.join("comm")) else {
+            continue;
+        };
+        if comm.trim() != comm_name {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
+            continue;
+        };
+        if parse_proc_stat_state(&stat).is_some_and(is_live_proc_state) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockClickAction {
+    Launch,
+    Minimize(u64),
+    Restore {
+        window_id: u64,
+        target_ws_ref: String,
+    },
+    Focus(u64),
+}
+
+fn minimized_workspace_id(workspaces: &[NiriWorkspace]) -> Option<u64> {
+    workspaces
+        .iter()
+        .find(|ws| ws.name.as_deref() == Some(MINIMIZED_WORKSPACE_NAME))
+        .map(|ws| ws.id)
+}
+
+fn active_restore_workspace_ref(workspaces: &[NiriWorkspace]) -> String {
+    let target = workspaces
+        .iter()
+        .find(|ws| ws.is_focused && ws.name.as_deref() != Some(MINIMIZED_WORKSPACE_NAME))
+        .or_else(|| {
+            workspaces
+                .iter()
+                .find(|ws| ws.is_active && ws.name.as_deref() != Some(MINIMIZED_WORKSPACE_NAME))
+        })
+        .or_else(|| {
+            workspaces
+                .iter()
+                .find(|ws| ws.name.as_deref() != Some(MINIMIZED_WORKSPACE_NAME))
+        });
+
+    if let Some(ws) = target {
+        if let Some(name) = ws.name.as_deref().filter(|n| !n.is_empty()) {
+            return name.to_string();
+        }
+        if ws.idx > 0 {
+            return ws.idx.to_string();
+        }
+    }
+    "main".to_string()
+}
+
+/// Pure click state machine for Dock icons:
+/// 1. Not running -> launch detached.
+/// 2. Focused on active workspace -> move to `gulf-minimized` (`--focus false`).
+/// 3. Unfocused visible window -> focus it.
+/// 4. Minimized on `gulf-minimized` -> move back to active workspace and focus it.
+pub fn decide_dock_click(
+    matching_windows: &[&NiriWindow],
+    workspaces: &[NiriWorkspace],
+    minimized_ids: &HashSet<u64>,
+) -> DockClickAction {
+    if matching_windows.is_empty() {
+        return DockClickAction::Launch;
+    }
+
+    let min_ws_id = minimized_workspace_id(workspaces);
+    let is_minimized = |w: &NiriWindow| {
+        min_ws_id.is_some_and(|mid| w.workspace_id == Some(mid)) || minimized_ids.contains(&w.id)
+    };
+
+    if let Some(focused) = matching_windows
+        .iter()
+        .find(|w| w.is_focused && !is_minimized(w))
+    {
+        return DockClickAction::Minimize(focused.id);
+    }
+
+    if let Some(visible) = matching_windows.iter().find(|w| !is_minimized(w)) {
+        return DockClickAction::Focus(visible.id);
+    }
+
+    let target_ws_ref = active_restore_workspace_ref(workspaces);
+    DockClickAction::Restore {
+        window_id: matching_windows[0].id,
+        target_ws_ref,
+    }
+}
+
 #[derive(Clone)]
 pub struct BottomShelf {
     window: ApplicationWindow,
     shortcuts_btn: Button,
     ai_btn: Button,
+    search_btn: Button,
     launcher_btn: Button,
     dock_pill: GtkBox,
     status_pill: GtkBox,
@@ -63,6 +205,11 @@ pub struct BottomShelf {
     clock_label: Label,
     desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
     last_windows: Rc<RefCell<Vec<NiriWindow>>>,
+    last_workspaces: Rc<RefCell<Vec<NiriWorkspace>>>,
+    minimized_ids: Rc<RefCell<HashSet<u64>>>,
+    search_was_open: Rc<Cell<bool>>,
+    last_search_closed_at: Rc<Cell<Option<Instant>>>,
+    last_search_toggle_at: Rc<Cell<Option<Instant>>>,
     clock_24h: Rc<Cell<bool>>,
     dock_icon_size: Rc<Cell<i32>>,
 }
@@ -108,7 +255,7 @@ impl BottomShelf {
         root.set_hexpand(true);
 
         // ====================================================================
-        // Left: Separate Frosted-Glass Cluster (⌘ Shortcuts + ✦ Gulf AI + Companion)
+        // Left: Frosted-Glass Cluster (⌘ Shortcuts | ✦ Gulf AI | Gulf Search)
         // ====================================================================
         let left_box = GtkBox::new(Orientation::Horizontal, 8);
         left_box.set_valign(Align::End);
@@ -133,7 +280,7 @@ impl BottomShelf {
             ai_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
         }
 
-        // Perched 2D RPG Companion sitting neatly above ✦ Gulf AI
+        // Perched 2D RPG Companion sitting neatly above ✦ Gulf AI (unchanged anchor)
         let ai_overlay = Overlay::new();
         ai_overlay.set_valign(Align::End);
 
@@ -219,8 +366,26 @@ impl BottomShelf {
         ai_overlay.set_child(Some(&ai_base_col));
         ai_overlay.add_overlay(&companion_box);
 
+        // Third pill: Gulf Search (Spotlight launcher `gulf-launcher`)
+        let search_btn_content = GtkBox::new(Orientation::Horizontal, 6);
+        search_btn_content.set_halign(Align::Center);
+        search_btn_content.set_valign(Align::Center);
+        let search_icon = Image::from_icon_name("system-search-symbolic");
+        search_icon.set_pixel_size(14);
+        let search_lbl = Label::new(Some("Gulf Search"));
+        search_btn_content.append(&search_icon);
+        search_btn_content.append(&search_lbl);
+
+        let search_btn = Button::new();
+        search_btn.set_widget_name("gulf-search-pill");
+        search_btn.add_css_class("shelf-outer-pill");
+        search_btn.set_valign(Align::End);
+        search_btn.set_tooltip_text(Some("Gulf Search (Mod+Space)"));
+        search_btn.set_child(Some(&search_btn_content));
+
         left_box.append(&shortcuts_btn);
         left_box.append(&ai_overlay);
+        left_box.append(&search_btn);
 
         // ====================================================================
         // Center: Slim Icon-Forward Dock ([ + ] | [ Pinned & Running Apps ])
@@ -229,17 +394,15 @@ impl BottomShelf {
         dock_pill.set_widget_name("dock-pill");
         dock_pill.set_valign(Align::End);
 
+        // Restored Googlebook-style All-Apps Grid on Dock `+`
         let launcher_btn = Button::with_label("+");
         launcher_btn.add_css_class("dock-launcher-btn");
         launcher_btn.set_valign(Align::Center);
-        launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
-        launcher_btn.connect_clicked(|_| {
-            spawn_detached(&[
-                "sh".to_string(),
-                "-c".to_string(),
-                "pkill -x gulf-launcher || gulf-launcher".to_string(),
-            ]);
-        });
+        launcher_btn.set_tooltip_text(Some("All Applications (Super)"));
+        {
+            let toggle = on_toggle.clone();
+            launcher_btn.connect_clicked(move |_| toggle(OverlayKind::Launcher));
+        }
 
         let sep = Separator::new(Orientation::Vertical);
         sep.add_css_class("dock-separator");
@@ -260,7 +423,6 @@ impl BottomShelf {
         status_pill.set_widget_name("status-pill");
         status_pill.set_valign(Align::End);
 
-        // Network icon (NO "ETH" text; IP/interface shown in tooltip)
         let net_icon = Image::from_icon_name("network-offline-symbolic");
         net_icon.set_pixel_size(16);
         let net_btn = Button::new();
@@ -271,7 +433,6 @@ impl BottomShelf {
             net_btn.connect_clicked(move |_| toggle(OverlayKind::QuickSettings));
         }
 
-        // Battery (hidden cleanly in VM when /sys/class/power_supply/BAT* absent)
         let bat_inner = GtkBox::new(Orientation::Horizontal, 4);
         bat_inner.set_valign(Align::Center);
         let bat_icon = Image::from_icon_name("battery-level-100-symbolic");
@@ -289,12 +450,10 @@ impl BottomShelf {
             bat_btn.connect_clicked(move |_| toggle(OverlayKind::QuickSettings));
         }
 
-        // EN / AR Language Indicator (click switches layout immediately)
         let lang_btn = Button::with_label("EN");
         lang_btn.add_css_class("status-lang-btn");
         lang_btn.set_tooltip_text(Some("Keyboard layout (click or Alt+Shift to switch)"));
 
-        // Clock (HH:MM) — clickable to toggle Quick Settings
         let clock_label = Label::new(Some("00:00"));
         clock_label.add_css_class("status-clock-label");
         let clock_btn = Button::new();
@@ -322,6 +481,7 @@ impl BottomShelf {
             window,
             shortcuts_btn,
             ai_btn,
+            search_btn: search_btn.clone(),
             launcher_btn,
             dock_pill,
             status_pill,
@@ -335,9 +495,22 @@ impl BottomShelf {
             clock_label,
             desktop_entries,
             last_windows: Rc::new(RefCell::new(Vec::new())),
+            last_workspaces: Rc::new(RefCell::new(Vec::new())),
+            minimized_ids: Rc::new(RefCell::new(HashSet::new())),
+            search_was_open: Rc::new(Cell::new(false)),
+            last_search_closed_at: Rc::new(Cell::new(None)),
+            last_search_toggle_at: Rc::new(Cell::new(None)),
             clock_24h: Rc::new(Cell::new(true)),
             dock_icon_size: Rc::new(Cell::new(34)),
         };
+
+        // Race-free toggle for Gulf Search (`gulf-launcher`)
+        {
+            let shelf_c = shelf.clone();
+            search_btn.connect_clicked(move |_| {
+                shelf_c.toggle_gulf_search();
+            });
+        }
 
         // Language click switches Niri layout, updates badge, and triggers companion speech bubble
         {
@@ -354,7 +527,7 @@ impl BottomShelf {
         }
 
         // Initial render of dock, status, and clock
-        shelf.rebuild_dock(&[]);
+        shelf.rebuild_dock(&[], &[]);
         shelf.refresh_system_status();
         shelf.refresh_clock();
 
@@ -425,6 +598,49 @@ impl BottomShelf {
         shelf
     }
 
+    /// Race-free toggle for `gulf-launcher` (ignores defunct zombies and focus-loss races).
+    pub fn toggle_gulf_search(&self) {
+        let now = Instant::now();
+        if let Some(prev) = self.last_search_toggle_at.get() {
+            if now.duration_since(prev) < Duration::from_millis(120) {
+                return;
+            }
+        }
+        self.last_search_toggle_at.set(Some(now));
+
+        let open_windows: Vec<u64> = self
+            .last_windows
+            .borrow()
+            .iter()
+            .filter(|w| is_dock_excluded_app_id(w.app_id.as_deref()))
+            .map(|w| w.id)
+            .collect();
+        let live_pids = find_live_pids_by_comm("gulf-launcher");
+
+        if !open_windows.is_empty() || !live_pids.is_empty() {
+            for wid in open_windows {
+                niri::close_window(wid);
+            }
+            for pid in live_pids {
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+            }
+            self.last_search_closed_at.set(Some(now));
+            set_css_flag(&self.search_btn, "pill-active", false);
+            return;
+        }
+
+        // If Gulf Search just dismissed due to focus-loss as this pill was clicked, don't bounce open.
+        if let Some(closed_at) = self.last_search_closed_at.get() {
+            if now.duration_since(closed_at) < Duration::from_millis(SEARCH_CLOSE_DEBOUNCE_MS) {
+                return;
+            }
+        }
+
+        spawn_detached(&["gulf-launcher".to_string()]);
+    }
+
     pub fn set_active_overlay(&self, active: Option<OverlayKind>) {
         set_css_flag(
             &self.shortcuts_btn,
@@ -452,9 +668,41 @@ impl BottomShelf {
         if let Some(layouts) = &snap.layouts {
             self.apply_language(layouts);
         }
-        if *self.last_windows.borrow() != snap.windows {
-            self.rebuild_dock(&snap.windows);
+
+        // Track Gulf Search open/close transitions so focus-loss + pill click never double-fires.
+        let search_open_now = snap
+            .windows
+            .iter()
+            .any(|w| is_dock_excluded_app_id(w.app_id.as_deref()));
+        let was_open = self.search_was_open.replace(search_open_now);
+        if was_open && !search_open_now {
+            self.last_search_closed_at.set(Some(Instant::now()));
+        }
+        set_css_flag(&self.search_btn, "pill-active", search_open_now);
+
+        // Keep minimized_ids synchronized with real Niri window & workspace state.
+        let min_ws_id = minimized_workspace_id(&snap.workspaces);
+        {
+            let mut min_ids = self.minimized_ids.borrow_mut();
+            let live_ids: HashSet<u64> = snap.windows.iter().map(|w| w.id).collect();
+            min_ids.retain(|id| live_ids.contains(id));
+            if let Some(mid) = min_ws_id {
+                for w in &snap.windows {
+                    if w.workspace_id == Some(mid) {
+                        min_ids.insert(w.id);
+                    } else if w.workspace_id.is_some() {
+                        min_ids.remove(&w.id);
+                    }
+                }
+            }
+        }
+
+        let windows_changed = *self.last_windows.borrow() != snap.windows;
+        let workspaces_changed = *self.last_workspaces.borrow() != snap.workspaces;
+        if windows_changed || workspaces_changed {
+            self.rebuild_dock(&snap.windows, &snap.workspaces);
             *self.last_windows.borrow_mut() = snap.windows;
+            *self.last_workspaces.borrow_mut() = snap.workspaces;
         }
     }
 
@@ -489,7 +737,8 @@ impl BottomShelf {
         if self.dock_icon_size.get() != icon_px {
             self.dock_icon_size.set(icon_px);
             let wins = self.last_windows.borrow().clone();
-            self.rebuild_dock(&wins);
+            let wss = self.last_workspaces.borrow().clone();
+            self.rebuild_dock(&wins, &wss);
         }
     }
 
@@ -542,19 +791,48 @@ impl BottomShelf {
         }
     }
 
-    fn rebuild_dock(&self, windows: &[NiriWindow]) {
+    fn execute_dock_action(&self, action: DockClickAction, launch_cmd: Option<&[String]>) {
+        match action {
+            DockClickAction::Launch => {
+                if let Some(cmd) = launch_cmd {
+                    spawn_detached(cmd);
+                }
+            }
+            DockClickAction::Minimize(win_id) => {
+                self.minimized_ids.borrow_mut().insert(win_id);
+                niri::minimize_window(win_id);
+            }
+            DockClickAction::Restore {
+                window_id,
+                target_ws_ref,
+            } => {
+                self.minimized_ids.borrow_mut().remove(&window_id);
+                niri::restore_and_focus_window(window_id, target_ws_ref);
+            }
+            DockClickAction::Focus(win_id) => {
+                niri::focus_window(win_id);
+            }
+        }
+    }
+
+    fn rebuild_dock(&self, windows: &[NiriWindow], workspaces: &[NiriWorkspace]) {
         while let Some(child) = self.dock_items_box.first_child() {
             self.dock_items_box.remove(&child);
         }
+
+        let dock_windows = filter_dock_windows(windows);
+        let min_ws_id = minimized_workspace_id(workspaces);
+        let min_ids_snapshot = self.minimized_ids.borrow().clone();
 
         let mut matched_window_ids: Vec<u64> = Vec::new();
         let entries = self.desktop_entries.borrow();
         let icon_px = self.dock_icon_size.get();
 
-        // 1. Pinned apps (Brave, Terminal) with live running/focus dot & focus-on-click
+        // 1. Pinned apps (Brave, Gulf Settings, Terminal) with click-to-minimize / click-to-restore
         for pinned in PINNED_APPS {
-            let matching_wins: Vec<&NiriWindow> = windows
+            let matching_wins: Vec<&NiriWindow> = dock_windows
                 .iter()
+                .copied()
                 .filter(|w| window_matches_tokens(w, pinned.match_tokens))
                 .collect();
 
@@ -564,16 +842,18 @@ impl BottomShelf {
 
             let is_running = !matching_wins.is_empty();
             let is_focused = matching_wins.iter().any(|w| w.is_focused);
-            let target_win_id = matching_wins
-                .iter()
-                .find(|w| w.is_focused)
-                .or_else(|| matching_wins.first())
-                .map(|w| w.id);
+            let is_minimized = is_running
+                && !is_focused
+                && matching_wins.iter().all(|w| {
+                    min_ws_id.is_some_and(|mid| w.workspace_id == Some(mid))
+                        || min_ids_snapshot.contains(&w.id)
+                });
+            let click_action = decide_dock_click(&matching_wins, workspaces, &min_ids_snapshot);
 
             let icon_name = pick_available_icon(pinned.icon_candidates);
             let icon = build_icon_image(Some(icon_name), icon_px);
 
-            let btn = make_dock_button(icon, is_running, is_focused);
+            let btn = make_dock_button(icon, is_running, is_focused, is_minimized);
             let tip = if let Some(w) = matching_wins.first() {
                 if let Some(title) = &w.title {
                     if !title.is_empty() {
@@ -591,12 +871,9 @@ impl BottomShelf {
 
             let cmd_args: Vec<String> = pinned.cmd.iter().map(|s| s.to_string()).collect();
             let cmd_for_click = cmd_args.clone();
+            let shelf_c = self.clone();
             btn.connect_clicked(move |_| {
-                if let Some(id) = target_win_id {
-                    niri::focus_window(id);
-                } else {
-                    spawn_detached(&cmd_for_click);
-                }
+                shelf_c.execute_dock_action(click_action.clone(), Some(&cmd_for_click));
             });
 
             // Middle click always spawns a fresh instance
@@ -610,8 +887,8 @@ impl BottomShelf {
             self.dock_items_box.append(&btn);
         }
 
-        // 2. Other running Niri windows not covered by pinned apps
-        for win in windows {
+        // 2. Other running Niri windows not covered by pinned apps (gulf-launcher excluded)
+        for win in dock_windows {
             if matched_window_ids.contains(&win.id) {
                 continue;
             }
@@ -627,7 +904,11 @@ impl BottomShelf {
                     });
             let icon = build_icon_image(icon_opt, icon_px);
 
-            let btn = make_dock_button(icon, true, win.is_focused);
+            let is_minimized = min_ws_id.is_some_and(|mid| win.workspace_id == Some(mid))
+                || min_ids_snapshot.contains(&win.id);
+            let click_action = decide_dock_click(&[win], workspaces, &min_ids_snapshot);
+
+            let btn = make_dock_button(icon, true, win.is_focused, is_minimized);
             let tooltip = win
                 .title
                 .as_deref()
@@ -641,9 +922,9 @@ impl BottomShelf {
                 .unwrap_or("Application");
             btn.set_tooltip_text(Some(tooltip));
 
-            let win_id = win.id;
+            let shelf_c = self.clone();
             btn.connect_clicked(move |_| {
-                niri::focus_window(win_id);
+                shelf_c.execute_dock_action(click_action.clone(), None);
             });
 
             self.dock_items_box.append(&btn);
@@ -651,7 +932,15 @@ impl BottomShelf {
     }
 }
 
-fn make_dock_button(icon: Image, running: bool, focused: bool) -> Button {
+fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class_name: &str, enabled: bool) {
+    if enabled {
+        widget.add_css_class(class_name);
+    } else {
+        widget.remove_css_class(class_name);
+    }
+}
+
+fn make_dock_button(icon: Image, running: bool, focused: bool, minimized: bool) -> Button {
     let vbox = GtkBox::new(Orientation::Vertical, 1);
     vbox.set_halign(Align::Center);
     vbox.set_valign(Align::Center);
@@ -663,6 +952,8 @@ fn make_dock_button(icon: Image, running: bool, focused: bool) -> Button {
     dot.set_halign(Align::Center);
     if focused {
         dot.add_css_class("dock-dot-focused");
+    } else if minimized {
+        dot.add_css_class("dock-dot-minimized");
     } else if running {
         dot.add_css_class("dock-dot-running");
     }
@@ -674,6 +965,8 @@ fn make_dock_button(icon: Image, running: bool, focused: bool) -> Button {
     btn.add_css_class("dock-item-btn");
     if focused {
         btn.add_css_class("dock-focused");
+    } else if minimized {
+        btn.add_css_class("dock-minimized");
     } else if running {
         btn.add_css_class("dock-running");
     }
@@ -708,21 +1001,6 @@ pub fn open_settings(tab: &str) {
         "--tab".to_string(),
         tab.to_string(),
     ]);
-}
-
-fn spawn_detached(args: &[String]) {
-    let Some(program) = args.first() else {
-        return;
-    };
-    let mut cmd = Command::new(program);
-    if args.len() > 1 {
-        cmd.args(&args[1..]);
-    }
-    let _ = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
 }
 
 fn attach_companion_popover<W: IsA<gtk::Widget>>(
@@ -801,10 +1079,101 @@ fn attach_companion_popover<W: IsA<gtk::Widget>>(
     vis_label
 }
 
-fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class: &str, active: bool) {
-    if active {
-        widget.add_css_class(class);
-    } else {
-        widget.remove_css_class(class);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_win(id: u64, app_id: &str, workspace_id: Option<u64>, is_focused: bool) -> NiriWindow {
+        NiriWindow {
+            id,
+            title: Some(app_id.to_string()),
+            app_id: Some(app_id.to_string()),
+            workspace_id,
+            is_focused,
+        }
+    }
+
+    fn mk_ws(id: u64, idx: u8, name: Option<&str>, is_active: bool, is_focused: bool) -> NiriWorkspace {
+        NiriWorkspace {
+            id,
+            idx,
+            name: name.map(|s| s.to_string()),
+            is_active,
+            is_focused,
+        }
+    }
+
+    #[test]
+    fn filters_gulf_launcher_out_of_dock_windows() {
+        let windows = vec![
+            mk_win(1, "brave-browser", Some(1), true),
+            mk_win(2, "gulf-launcher", Some(1), false),
+            mk_win(3, "Gulf-Launcher", Some(1), false),
+            mk_win(4, "foot", Some(1), false),
+        ];
+        let filtered = filter_dock_windows(&windows);
+        let ids: Vec<u64> = filtered.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![1, 4]);
+    }
+
+    #[test]
+    fn dock_click_state_machine_covers_launch_minimize_focus_restore() {
+        let wss = vec![
+            mk_ws(10, 1, Some("main"), true, true),
+            mk_ws(20, 2, Some("work"), false, false),
+            mk_ws(99, 3, Some(MINIMIZED_WORKSPACE_NAME), false, false),
+        ];
+        let empty_min = HashSet::new();
+
+        // 1. Not running -> Launch
+        assert_eq!(decide_dock_click(&[], &wss, &empty_min), DockClickAction::Launch);
+
+        // 2. Focused on active workspace -> Minimize
+        let focused = mk_win(5, "foot", Some(10), true);
+        assert_eq!(
+            decide_dock_click(&[&focused], &wss, &empty_min),
+            DockClickAction::Minimize(5)
+        );
+
+        // 3. Minimized on `gulf-minimized` -> Restore to active workspace ("main")
+        let minimized = mk_win(5, "foot", Some(99), false);
+        assert_eq!(
+            decide_dock_click(&[&minimized], &wss, &empty_min),
+            DockClickAction::Restore {
+                window_id: 5,
+                target_ws_ref: "main".to_string(),
+            }
+        );
+
+        // 4. Unfocused on another visible workspace -> Focus
+        let other_ws = mk_win(5, "foot", Some(20), false);
+        assert_eq!(
+            decide_dock_click(&[&other_ws], &wss, &empty_min),
+            DockClickAction::Focus(5)
+        );
+
+        // 5. Fallback to minimized_ids when workspace hasn't updated yet
+        let mut tracked_min = HashSet::new();
+        tracked_min.insert(5);
+        let stale = mk_win(5, "foot", Some(10), false);
+        assert_eq!(
+            decide_dock_click(&[&stale], &wss, &tracked_min),
+            DockClickAction::Restore {
+                window_id: 5,
+                target_ws_ref: "main".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn non_zombie_proc_stat_check_rejects_defunct() {
+        assert_eq!(
+            parse_proc_stat_state("6040 (gulf-launcher) Z 1234 6040 6040 0 -1 4194560"),
+            Some('Z')
+        );
+        assert!(!is_live_proc_state('Z'));
+        assert!(!is_live_proc_state('X'));
+        assert!(is_live_proc_state('S'));
+        assert!(is_live_proc_state('R'));
     }
 }

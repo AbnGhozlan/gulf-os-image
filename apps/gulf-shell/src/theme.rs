@@ -162,6 +162,7 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
 /* Outer Frosted-Glass Shelf Pills, Slim Center Dock, Status Capsule & Popups */
 button#shortcuts-pill,
 button#gulf-ai-pill,
+button#gulf-search-pill,
 button.shelf-outer-pill,
 #dock-pill,
 #status-pill,
@@ -179,6 +180,7 @@ tooltip {{
 
 button#shortcuts-pill:hover,
 button#gulf-ai-pill:hover,
+button#gulf-search-pill:hover,
 button.shelf-outer-pill:hover,
 #status-pill:hover {{
     background-color: {outer_pill_hover};
@@ -199,6 +201,8 @@ button.status-lang-btn {{
 
 button#shortcuts-pill label,
 button#gulf-ai-pill label,
+button#gulf-search-pill label,
+button#gulf-search-pill image,
 button.shelf-outer-pill label,
 button.dock-launcher-btn label,
 button.status-lang-btn label,
@@ -301,7 +305,15 @@ button.followalong-action-btn:hover,
 .companion-speech-bubble.companion-bubble-clickable:hover {{
     background-color: {hover_bg};
     background-image: none;
+    box-shadow: none;
     border-color: {accent_border};
+    color: {fg_primary};
+}}
+
+button.launcher-app-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
     color: {fg_primary};
 }}
 
@@ -309,8 +321,19 @@ button.followalong-action-btn:hover,
 .launcher-search-box,
 .ai-input-row {{
     background-color: {input_bg};
+    background-image: none;
+    box-shadow: none;
     border-color: {border_col};
     color: {fg_primary};
+}}
+entry.launcher-search-entry {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {fg_primary};
+}}
+entry.launcher-search-entry placeholder {{
+    color: {fg_secondary};
 }}
 .launcher-search-box:focus-within,
 .ai-input-row:focus-within {{
@@ -324,6 +347,7 @@ button.followalong-action-btn:hover,
 /* Active & Accent Highlights */
 button#shortcuts-pill.pill-active,
 button#gulf-ai-pill.pill-active,
+button#gulf-search-pill.pill-active,
 button.shelf-outer-pill.pill-active,
 button.dock-launcher-btn.pill-active,
 #status-pill.pill-active,
@@ -334,18 +358,27 @@ button.ai-provider-pill.active,
 button.launcher-app-btn.top-match {{
     background-color: {accent_soft};
     background-image: none;
+    box-shadow: none;
     border-color: {accent_border};
     color: {fg_primary};
 }}
 
-button.dock-item-btn.dock-running {{
+button.dock-item-btn.dock-running,
+button.dock-item-btn.dock-minimized {{
     background-color: transparent;
     background-image: none;
+    box-shadow: none;
 }}
 
 .dock-dot-running,
 .dock-dot-focused {{
     background-color: {accent};
+}}
+.dock-dot-minimized {{
+    background-color: transparent;
+    border: 1px solid {accent};
+    min-width: 6px;
+    min-height: 3px;
 }}
 .widget-clock-loc,
 .widget-weather-glyph,
@@ -414,6 +447,7 @@ button.dock-item-btn {{
 }}
 button#shortcuts-pill,
 button#gulf-ai-pill,
+button#gulf-search-pill,
 button.shelf-outer-pill,
 #status-pill {{
     min-height: 42px;

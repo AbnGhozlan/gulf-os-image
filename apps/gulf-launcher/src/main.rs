@@ -13,11 +13,80 @@ use gtk4::{
 };
 use providers::{execute_action, search_results, ResultIcon, ResultKind, SearchResult};
 use std::cell::{Cell, RefCell};
-use std::process::ExitCode;
+use std::env;
+use std::fs;
+use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 const LAUNCHER_WIDTH_PX: i32 = 620;
 const SCROLL_MAX_HEIGHT_PX: i32 = 352;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+
+extern "C" fn handle_termination_signal(_sig: i32) {
+    QUIT_REQUESTED.store(true, Ordering::Release);
+}
+
+fn install_signal_handlers() {
+    let handler = handle_termination_signal as *const () as usize;
+    unsafe {
+        signal(SIGTERM, handler);
+        signal(SIGINT, handler);
+    }
+}
+
+/// Extracts the single-character process state from a `/proc/<pid>/stat` line.
+/// Splits on the last `')'` so process names containing spaces or parentheses parse cleanly.
+pub fn parse_proc_stat_state(stat_line: &str) -> Option<char> {
+    let (_, after_comm) = stat_line.rsplit_once(')')?;
+    after_comm.chars().find(|c| !c.is_whitespace())
+}
+
+/// Returns `true` for live process states (excludes zombies `Z` and dead `X`/`x` entries).
+pub fn is_live_proc_state(state: char) -> bool {
+    !matches!(state, 'Z' | 'X' | 'x')
+}
+
+fn find_live_other_pids(comm_name: &str) -> Vec<u32> {
+    let self_pid = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = file_name.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(comm) = fs::read_to_string(dir.join("comm")) else {
+            continue;
+        };
+        if comm.trim() != comm_name {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
+            continue;
+        };
+        if parse_proc_stat_state(&stat).is_some_and(is_live_proc_state) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
 
 struct LauncherState {
     apps: Vec<DesktopApp>,
@@ -118,11 +187,16 @@ fn build_ui(app: &Application) {
     let appearance = gulf_ui::load_appearance();
     style::load_css();
     style::apply_appearance(&appearance);
-    let _ = gulf_ui::watch_appearance(|cfg| style::apply_launcher_overrides(cfg));
+
+    let watch_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(Some(
+        gulf_ui::watch_appearance(|cfg| style::apply_launcher_overrides(cfg)),
+    )));
+    let sig_poll_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let closing = Rc::new(Cell::new(false));
 
     let win = ApplicationWindow::builder()
         .application(app)
-        .title("Gulf Launcher")
+        .title("Gulf Search")
         .decorated(false)
         .resizable(false)
         .default_width(LAUNCHER_WIDTH_PX)
@@ -130,6 +204,52 @@ fn build_ui(app: &Application) {
     win.set_size_request(LAUNCHER_WIDTH_PX, -1);
     win.add_css_class("gulf-window");
     win.add_css_class("launcher-window");
+
+    // Idempotent clean shutdown shared by Esc, Enter, click, focus-loss, close-request, and SIGTERM.
+    let quit_cleanly: Rc<dyn Fn()> = {
+        let closing_c = closing.clone();
+        let watch_c = watch_id.clone();
+        let sig_c = sig_poll_id.clone();
+        let win_c = win.clone();
+        let app_c = app.clone();
+        Rc::new(move || {
+            if closing_c.replace(true) {
+                return;
+            }
+            if let Some(id) = watch_c.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(id) = sig_c.borrow_mut().take() {
+                id.remove();
+            }
+            win_c.close();
+            app_c.quit();
+        })
+    };
+
+    {
+        let quit_c = quit_cleanly.clone();
+        win.connect_close_request(move |_| {
+            quit_c();
+            glib::Propagation::Proceed
+        });
+    }
+
+    // Poll QUIT_REQUESTED flag set by SIGTERM / SIGINT handler.
+    {
+        let quit_c = quit_cleanly.clone();
+        let sig_slot = sig_poll_id.clone();
+        let id = glib::timeout_add_local(Duration::from_millis(50), move || {
+            if QUIT_REQUESTED.swap(false, Ordering::AcqRel) {
+                // Drop stored id first so `quit_cleanly` does not remove an active source twice.
+                let _ = sig_slot.borrow_mut().take();
+                quit_c();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        *sig_poll_id.borrow_mut() = Some(id);
+    }
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("launcher-root");
@@ -148,7 +268,7 @@ fn build_ui(app: &Application) {
 
     let search_entry = Entry::new();
     search_entry.add_css_class("launcher-search-entry");
-    search_entry.set_placeholder_text(Some("Search apps, settings, math, or ? to ask Gulf AI..."));
+    search_entry.set_placeholder_text(Some("Gulf Search — apps, settings, math, or AI..."));
     search_entry.set_hexpand(true);
     search_entry.set_margin_end(2);
 
@@ -222,7 +342,7 @@ fn build_ui(app: &Application) {
         let empty_c = empty_label.clone();
         let section_c = section_label.clone();
         let scroller_c = scroller.clone();
-        let win_c = win.clone();
+        let quit_c = quit_cleanly.clone();
 
         Rc::new(move |query: &str| {
             while let Some(child) = list_c.first_child() {
@@ -248,10 +368,10 @@ fn build_ui(app: &Application) {
             for (idx, item) in matched.iter().enumerate() {
                 let btn = build_row_button(item, idx == 0);
                 let item_exec = item.clone();
-                let win_exec = win_c.clone();
+                let quit_exec = quit_c.clone();
                 btn.connect_clicked(move |_| {
                     execute_action(&item_exec);
-                    win_exec.close();
+                    quit_exec();
                 });
                 list_c.append(&btn);
                 buttons.push(btn);
@@ -281,13 +401,13 @@ fn build_ui(app: &Application) {
     key_ctrl.set_propagation_phase(PropagationPhase::Capture);
     {
         let state_c = state.clone();
-        let win_c = win.clone();
+        let quit_c = quit_cleanly.clone();
         let scroller_c = scroller.clone();
         let list_c = list_box.clone();
 
         key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
             gdk::Key::Escape => {
-                win_c.close();
+                quit_c();
                 glib::Propagation::Stop
             }
             gdk::Key::Down | gdk::Key::KP_Down => {
@@ -337,7 +457,7 @@ fn build_ui(app: &Application) {
                 };
                 if let Some(item) = selected {
                     execute_action(&item);
-                    win_c.close();
+                    quit_c();
                 }
                 glib::Propagation::Stop
             }
@@ -346,16 +466,17 @@ fn build_ui(app: &Application) {
     }
     win.add_controller(key_ctrl);
 
-    // Close immediately when focus leaves the launcher (0 MB RAM when closed).
+    // Close immediately when focus leaves Gulf Search (0 MB RAM when closed).
     // Guard with `was_active` because Wayland windows start inactive before first activation.
     let was_active = Rc::new(Cell::new(false));
     {
         let was_active_c = was_active.clone();
+        let quit_c = quit_cleanly.clone();
         win.connect_is_active_notify(move |w| {
             if w.is_active() {
                 was_active_c.set(true);
             } else if was_active_c.get() {
-                w.close();
+                quit_c();
             }
         });
     }
@@ -370,8 +491,25 @@ fn build_ui(app: &Application) {
 }
 
 fn main() -> ExitCode {
+    if env::args().skip(1).any(|a| a == "--toggle") {
+        let live_pids = find_live_other_pids("gulf-launcher");
+        if !live_pids.is_empty() {
+            for pid in live_pids {
+                let _ = Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    install_signal_handlers();
+
     glib::set_prgname(Some("gulf-launcher"));
-    glib::set_application_name("Gulf Launcher");
+    glib::set_application_name("Gulf Search");
 
     let app = Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -384,5 +522,29 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_stat_state_and_rejects_zombies() {
+        let zombie = "6040 (gulf-launcher) Z 1234 6040 6040 0 -1 4194560 0 0";
+        let dead = "6041 (gulf-launcher) X 1234 6041 6041 0 -1 0 0 0";
+        let sleeping = "6042 (gulf-launcher) S 1234 6042 6042 0 -1 4194304 0 0";
+        let running = "6043 (gulf (search)) R 1234 6043 6043 0 -1 4194304 0 0";
+
+        assert_eq!(parse_proc_stat_state(zombie), Some('Z'));
+        assert!(!is_live_proc_state('Z'));
+        assert_eq!(parse_proc_stat_state(dead), Some('X'));
+        assert!(!is_live_proc_state('X'));
+        assert!(!is_live_proc_state('x'));
+        assert_eq!(parse_proc_stat_state(sleeping), Some('S'));
+        assert!(is_live_proc_state('S'));
+        assert_eq!(parse_proc_stat_state(running), Some('R'));
+        assert!(is_live_proc_state('R'));
+        assert_eq!(parse_proc_stat_state("malformed"), None);
     }
 }

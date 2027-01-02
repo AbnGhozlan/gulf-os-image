@@ -14,6 +14,10 @@ debug {
     disable-cursor-plane
 }
 
+// Primary workspace + scratchpad workspace for Dock click-to-minimize / click-to-restore
+workspace "main"
+workspace "gulf-minimized"
+
 // Startup wallpaper, native Rust + GTK4 desktop shell, and essential Wayland services
 spawn-at-startup "sh" "-c" "XDG_CURRENT_DESKTOP=niri dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
 spawn-at-startup "swaybg" "-i" "/usr/share/backgrounds/gulf-os/wallpaper.png" "-m" "fill"
@@ -129,8 +133,8 @@ window-rule {
 
 // Keybindings (Mod = Super, plus Alt shortcuts for GNOME Boxes reliability)
 binds {
-    // Applications & Gulf AI (native Spotlight launcher + gulf-shell overlays)
-    Mod+Space { spawn "sh" "-c" "pkill -x gulf-launcher || gulf-launcher"; }
+    // Applications & Gulf AI (native Gulf Search + gulf-shell overlays)
+    Mod+Space { spawn "gulf-launcher" "--toggle"; }
     Mod+Ctrl+Space { spawn "gulf-shell" "--toggle" "ai"; }
     Mod+Shift+A { spawn "gulf-shell" "--toggle" "followalong"; }
     Mod+Q { spawn "foot"; }

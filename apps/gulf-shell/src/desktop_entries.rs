@@ -3,8 +3,30 @@ use gtk4 as gtk;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+
+/// Spawns a command detached in its own session/process group via a short-lived `sh`
+/// wrapper and reaps that wrapper immediately on a background thread so `gulf-shell`
+/// never accumulates `<defunct>` zombie processes.
+pub fn spawn_detached(args: &[String]) {
+    if args.is_empty() {
+        return;
+    }
+    let owned = args.to_vec();
+    thread::spawn(move || {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", r#""$@" </dev/null >/dev/null 2>&1 &"#, "_"])
+            .args(&owned)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let _ = cmd.status();
+    });
+}
 
 #[derive(Debug, Clone)]
 pub struct DesktopEntry {
@@ -56,23 +78,13 @@ impl DesktopEntry {
         }
 
         if self.terminal {
-            let mut cmd = Command::new("foot");
-            cmd.arg("-e").args(&args);
-            let _ = cmd
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            let mut full_args = Vec::with_capacity(args.len() + 2);
+            full_args.push("foot".to_string());
+            full_args.push("-e".to_string());
+            full_args.extend(args);
+            spawn_detached(&full_args);
         } else {
-            let mut cmd = Command::new(&args[0]);
-            if args.len() > 1 {
-                cmd.args(&args[1..]);
-            }
-            let _ = cmd
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            spawn_detached(&args);
         }
     }
 }

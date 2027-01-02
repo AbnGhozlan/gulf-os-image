@@ -45,6 +45,7 @@ tooltip label {
 
 button#shortcuts-pill,
 button#gulf-ai-pill,
+button#gulf-search-pill,
 #dock-pill,
 #status-pill,
 .glass-card,
@@ -62,6 +63,7 @@ button#gulf-ai-pill,
 
 button#shortcuts-pill,
 button#gulf-ai-pill,
+button#gulf-search-pill,
 button.shelf-outer-pill {
     border-radius: 999px;
     padding: 4px 14px;
@@ -74,6 +76,7 @@ button.shelf-outer-pill {
 
 button#shortcuts-pill:hover,
 button#gulf-ai-pill:hover,
+button#gulf-search-pill:hover,
 button.shelf-outer-pill:hover {
     background-color: rgba(255, 255, 255, 0.78);
     background-image: none;
@@ -84,6 +87,7 @@ button.shelf-outer-pill:hover {
 
 button#shortcuts-pill.pill-active,
 button#gulf-ai-pill.pill-active,
+button#gulf-search-pill.pill-active,
 button.shelf-outer-pill.pill-active,
 #status-pill.pill-active {
     background-color: rgba(13, 148, 136, 0.18);
@@ -308,6 +312,13 @@ button.dock-item-btn.dock-focused {
     background-color: #0d9488;
 }
 
+.dock-dot-minimized {
+    min-width: 6px;
+    min-height: 3px;
+    background-color: transparent;
+    border: 1px solid #0d9488;
+}
+
 .dock-dot-focused {
     min-width: 12px;
     min-height: 3px;
@@ -443,6 +454,7 @@ button.status-lang-btn {
 
 .launcher-app-btn {
     background: transparent;
+    background-image: none;
     border: 1px solid transparent;
     border-radius: 16px;
     padding: 10px 6px;
@@ -454,6 +466,8 @@ button.status-lang-btn {
 .launcher-app-btn:hover,
 .launcher-app-btn:focus {
     background-color: rgba(255, 255, 255, 0.78);
+    background-image: none;
+    box-shadow: none;
     border-color: rgba(16, 185, 129, 0.42);
     color: #0b1930;
     transform: translateY(-2px);

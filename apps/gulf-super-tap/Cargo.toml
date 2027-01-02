@@ -1,0 +1,14 @@
+[package]
+name = "gulf-super-tap"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "gulf-super-tap"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+strip = true
+lto = true

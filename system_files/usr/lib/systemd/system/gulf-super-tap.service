@@ -1,0 +1,18 @@
+[Unit]
+Description=Gulf OS Super-key tap detector for All-Apps Launcher
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/gulf-super-tap
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+NoNewPrivileges=true
+MemoryMax=8M
+
+[Install]
+WantedBy=graphical.target
