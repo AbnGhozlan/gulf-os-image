@@ -1,6 +1,7 @@
 use crate::companion::{CompanionMood, CompanionState};
-use crate::config;
+use crate::config::{self, AppearanceConfig};
 use crate::sysinfo::{self, CpuSample};
+use crate::theme;
 use gtk::cairo::LineCap;
 use gtk::prelude::*;
 use gtk::{
@@ -70,7 +71,37 @@ impl TasksWidgetHandle {
     }
 }
 
-pub fn build_desktop_widgets(app: &Application, companion: CompanionState) -> TasksWidgetHandle {
+#[derive(Clone)]
+pub struct DesktopWidgetsHandle {
+    pub tasks: TasksWidgetHandle,
+    clock_card: GtkBox,
+    weather_card: GtkBox,
+    stats_card: GtkBox,
+    tasks_card: GtkBox,
+    clock_24h: Rc<Cell<bool>>,
+    refresh_clock_fn: Rc<dyn Fn()>,
+    ring_area: DrawingArea,
+    ring_accent: Rc<Cell<(f64, f64, f64)>>,
+    ring_dark: Rc<Cell<bool>>,
+}
+
+impl DesktopWidgetsHandle {
+    pub fn apply_appearance(&self, cfg: &AppearanceConfig) {
+        self.clock_card.set_visible(cfg.show_widget_clock);
+        self.weather_card.set_visible(cfg.show_widget_weather);
+        self.stats_card.set_visible(cfg.show_widget_stats);
+        self.tasks_card.set_visible(cfg.show_widget_tasks);
+
+        self.clock_24h.set(cfg.clock_24h);
+        (self.refresh_clock_fn)();
+
+        self.ring_accent.set(theme::accent_rgb(&cfg.accent_color));
+        self.ring_dark.set(theme::resolve_is_dark(&cfg.theme_mode));
+        self.ring_area.queue_draw();
+    }
+}
+
+pub fn build_desktop_widgets(app: &Application, companion: CompanionState) -> DesktopWidgetsHandle {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Gulf OS Widgets")
@@ -91,9 +122,14 @@ pub fn build_desktop_widgets(app: &Application, companion: CompanionState) -> Ta
     stack.set_width_request(260);
     stack.set_valign(Align::Center);
 
-    let clock_card = build_clock_card();
+    let clock_24h = Rc::new(Cell::new(true));
+    let ring_accent = Rc::new(Cell::new(theme::accent_rgb("teal")));
+    let ring_dark = Rc::new(Cell::new(false));
+
+    let (clock_card, refresh_clock_fn) = build_clock_card(clock_24h.clone());
     let weather_card = build_weather_card();
-    let stats_card = build_stats_card(companion.clone());
+    let (stats_card, ring_area) =
+        build_stats_card(companion.clone(), ring_accent.clone(), ring_dark.clone());
     let (tasks_card, tasks_handle) = build_tasks_card(companion);
 
     stack.append(&clock_card);
@@ -104,14 +140,25 @@ pub fn build_desktop_widgets(app: &Application, companion: CompanionState) -> Ta
     window.set_child(Some(&stack));
     window.present();
 
-    tasks_handle
+    DesktopWidgetsHandle {
+        tasks: tasks_handle,
+        clock_card,
+        weather_card,
+        stats_card,
+        tasks_card,
+        clock_24h,
+        refresh_clock_fn,
+        ring_area,
+        ring_accent,
+        ring_dark,
+    }
 }
 
 // ============================================================================
 // Card 1: Clock & Location
 // ============================================================================
 
-fn build_clock_card() -> GtkBox {
+fn build_clock_card(clock_24h: Rc<Cell<bool>>) -> (GtkBox, Rc<dyn Fn()>) {
     let card = GtkBox::new(Orientation::Vertical, 2);
     card.add_css_class("widget-card");
     card.add_css_class("widget-clock-card");
@@ -132,26 +179,31 @@ fn build_clock_card() -> GtkBox {
     card.append(&date_label);
     card.append(&loc_label);
 
-    let update_clock = {
+    let refresh_fn: Rc<dyn Fn()> = {
         let t_lbl = time_label.clone();
         let d_lbl = date_label.clone();
-        move || {
+        let c24 = clock_24h;
+        Rc::new(move || {
             if let Ok(now) = glib::DateTime::now_local() {
-                if let Ok(t) = now.format("%H:%M") {
+                let fmt = if c24.get() { "%H:%M" } else { "%-I:%M %p" };
+                if let Ok(t) = now.format(fmt) {
                     t_lbl.set_text(&t);
                 }
                 if let Ok(d) = now.format("%A, %b %-d") {
                     d_lbl.set_text(&d);
                 }
             }
-            glib::ControlFlow::Continue
-        }
+        })
     };
 
-    let _ = update_clock();
-    glib::timeout_add_seconds_local(10, update_clock);
+    refresh_fn();
+    let timer_fn = refresh_fn.clone();
+    glib::timeout_add_seconds_local(10, move || {
+        timer_fn();
+        glib::ControlFlow::Continue
+    });
 
-    card
+    (card, refresh_fn)
 }
 
 // ============================================================================
@@ -255,7 +307,11 @@ fn weather_code_info(code: i32, is_day: bool) -> (&'static str, &'static str) {
 // Card 3: System Stats (Cairo RAM ring + RAM / CPU / Storage)
 // ============================================================================
 
-fn build_stats_card(companion: CompanionState) -> GtkBox {
+fn build_stats_card(
+    companion: CompanionState,
+    ring_accent: Rc<Cell<(f64, f64, f64)>>,
+    ring_dark: Rc<Cell<bool>>,
+) -> (GtkBox, DrawingArea) {
     let card = GtkBox::new(Orientation::Horizontal, 14);
     card.add_css_class("widget-card");
     card.add_css_class("widget-stats-card");
@@ -274,6 +330,8 @@ fn build_stats_card(companion: CompanionState) -> GtkBox {
 
     {
         let ram_pct_c = ram_percent.clone();
+        let accent_c = ring_accent;
+        let dark_c = ring_dark;
         ring_area.set_draw_func(move |_, cr, width, height| {
             let w = width as f64;
             let h = height as f64;
@@ -288,16 +346,21 @@ fn build_stats_card(companion: CompanionState) -> GtkBox {
             // Track ring
             cr.set_line_width(stroke);
             cr.set_line_cap(LineCap::Round);
-            cr.set_source_rgba(0.043, 0.098, 0.188, 0.12);
+            if dark_c.get() {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+            } else {
+                cr.set_source_rgba(0.059, 0.090, 0.165, 0.12);
+            }
             cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
             let _ = cr.stroke();
 
-            // Teal progress arc
+            // Dynamic accent progress arc
             let frac = (ram_pct_c.get() / 100.0).clamp(0.0, 1.0);
             if frac > 0.005 {
                 let start = -PI / 2.0;
                 let end = start + (2.0 * PI * frac);
-                cr.set_source_rgba(0.063, 0.725, 0.506, 0.95);
+                let (r, g, b) = accent_c.get();
+                cr.set_source_rgba(r, g, b, 0.96);
                 cr.arc(cx, cy, radius, start, end);
                 let _ = cr.stroke();
             }
@@ -396,7 +459,7 @@ fn build_stats_card(companion: CompanionState) -> GtkBox {
     let _ = refresh_stats();
     glib::timeout_add_seconds_local(3, refresh_stats);
 
-    card
+    (card, ring_area)
 }
 
 // ============================================================================

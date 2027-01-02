@@ -3,12 +3,16 @@ set -euo pipefail
 
 NIRI_DIR="${HOME}/.config/niri"
 USER_CONF="${NIRI_DIR}/config.kdl"
-DEFAULT_CONF="/usr/share/gulf-os/niri/config.kdl"
 
 mkdir -p "${NIRI_DIR}"
 
 if [[ ! -f "${USER_CONF}" ]] || grep -q "gulf-os-managed" "${USER_CONF}"; then
-    cp -f "${DEFAULT_CONF}" "${USER_CONF}"
+    cat > "${USER_CONF}" <<'EOF'
+// gulf-os-managed
+// Gulf OS User Niri Entrypoint — includes system defaults + Gulf Settings overrides.
+include "/usr/share/gulf-os/niri/config.kdl"
+include optional=true "gulf-user.kdl"
+EOF
 fi
 
 export XDG_SESSION_TYPE=wayland

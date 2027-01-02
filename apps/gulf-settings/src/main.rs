@@ -4,23 +4,26 @@ mod state;
 mod style;
 mod widgets;
 
-use gtk4::{gio, glib};
 use gtk4::prelude::*;
+use gtk4::{gio, glib};
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition, Label,
-    Orientation, Overlay, PolicyType, ScrolledWindow, Stack, StackTransitionType,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition, Image,
+    Label, Orientation, Overlay, PolicyType, ScrolledWindow, Stack, StackTransitionType,
 };
 use pages::{NavGroup, PageId, PAGES};
 use std::cell::RefCell;
 use std::env;
 use std::process::ExitCode;
 use std::rc::Rc;
-use widgets::{set_css_flag, QuickGuide};
+use widgets::{set_css_flag, FloatingToast, QuickGuide};
 
 enum CliResult {
     Launch(PageId),
     Exit(ExitCode),
 }
+
+const VALID_TABS_HELP: &str =
+    "ai|studio|modes|appearance|network|device|language|privacy|maintenance|timemachine|about";
 
 fn parse_cli_args() -> CliResult {
     let mut args = env::args().skip(1);
@@ -29,17 +32,17 @@ fn parse_cli_args() -> CliResult {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!("Gulf Settings — Gulf OS Control Center");
-            println!("Usage: gulf-settings [--tab <ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine>]");
+            println!("Usage: gulf-settings [--tab <{}>]", VALID_TABS_HELP);
             return CliResult::Exit(ExitCode::SUCCESS);
         } else if arg == "--tab" {
             let Some(val) = args.next() else {
-                eprintln!("gulf-settings: --tab requires a value (ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)");
+                eprintln!("gulf-settings: --tab requires a value ({})", VALID_TABS_HELP);
                 return CliResult::Exit(ExitCode::FAILURE);
             };
             let Some(page) = PageId::parse(&val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)",
-                    val
+                    "gulf-settings: unknown tab '{}' (expected: {})",
+                    val, VALID_TABS_HELP
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
             };
@@ -47,8 +50,8 @@ fn parse_cli_args() -> CliResult {
         } else if let Some(val) = arg.strip_prefix("--tab=") {
             let Some(page) = PageId::parse(val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)",
-                    val
+                    "gulf-settings: unknown tab '{}' (expected: {})",
+                    val, VALID_TABS_HELP
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
             };
@@ -70,26 +73,23 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         .application(app)
         .title("Gulf Settings")
         .default_width(980)
-        .default_height(650)
+        .default_height(660)
         .build();
-    win.set_size_request(760, 520);
+    win.set_size_request(780, 520);
     win.add_css_class("settings-window");
     win.set_icon_name(Some("gulf-settings"));
 
-    // Outer frosted-glass container; the window itself stays transparent.
     let root = GtkBox::new(Orientation::Horizontal, 0);
     root.add_css_class("glass-root");
     root.set_hexpand(true);
     root.set_vexpand(true);
 
-    // ── Left Translucent Sidebar (~250px) ────────────────────────────────────
+    // ── Left Frosted Sidebar ─────────────────────────────────────────────────
     let sidebar = GtkBox::new(Orientation::Vertical, 10);
     sidebar.add_css_class("sidebar-pane");
-    sidebar.set_size_request(236, -1);
+    sidebar.set_size_request(248, -1);
     sidebar.set_hexpand(false);
     sidebar.set_vexpand(true);
-    sidebar.set_margin_top(0);
-    sidebar.set_margin_bottom(0);
 
     let brand_box = GtkBox::new(Orientation::Vertical, 1);
     brand_box.set_margin_top(16);
@@ -100,11 +100,10 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     app_title.add_css_class("app-title");
     app_title.set_halign(Align::Start);
     app_title.set_xalign(0.0);
-
     brand_box.append(&app_title);
     sidebar.append(&brand_box);
 
-    // Smart Fuzzy + Intent Search Entry
+    // Universal Search Entry
     let search_entry = Entry::new();
     search_entry.set_placeholder_text(Some("Search settings..."));
     search_entry.set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
@@ -113,7 +112,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     search_entry.set_margin_end(12);
     sidebar.append(&search_entry);
 
-    // Collapsible Quick Guide (collapsed by default) pinned at the sidebar bottom.
+    // Collapsible Quick Guide pinned at sidebar bottom
     let guide = QuickGuide::new();
     let guide_toggle = guide.make_toggle();
     let guide_wrap = GtkBox::new(Orientation::Vertical, 6);
@@ -123,7 +122,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     guide_wrap.append(guide.widget());
     guide_wrap.append(&guide_toggle);
 
-    // Grouped Nav List inside a smooth scrollable container
+    // Grouped Nav List inside smooth scrollable container
     let nav_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
@@ -132,6 +131,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     nav_scroll.set_propagate_natural_height(false);
     nav_scroll.set_propagate_natural_width(false);
     nav_scroll.set_kinetic_scrolling(true);
+
     let nav_box = GtkBox::new(Orientation::Vertical, 3);
     nav_box.set_margin_start(10);
     nav_box.set_margin_end(10);
@@ -143,12 +143,14 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     no_match_lbl.set_halign(Align::Start);
     no_match_lbl.set_visible(false);
 
-    // ── Right Content Stack ──────────────────────────────────────────────────
+    // ── Right Content Stack + Overlay Floating Toast ─────────────────────────
     let content_wrap = GtkBox::new(Orientation::Vertical, 0);
     content_wrap.add_css_class("content-pane");
     content_wrap.set_hexpand(true);
     content_wrap.set_vexpand(true);
     content_wrap.set_overflow(gtk4::Overflow::Hidden);
+
+    let toast = FloatingToast::new();
 
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
@@ -156,24 +158,49 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     stack.set_hexpand(true);
     stack.set_vexpand(true);
 
-    stack.add_named(&pages::ai::build_page(&win, &guide), Some(PageId::Ai.slug()));
-    stack.add_named(&pages::studio::build_page(&guide), Some(PageId::Studio.slug()));
-    stack.add_named(&pages::modes::build_page(&guide), Some(PageId::Modes.slug()));
-    stack.add_named(&pages::clipboard::build_page(&guide), Some(PageId::Clipboard.slug()));
     stack.add_named(
-        &pages::appearance::build_page(&win, &guide),
+        &pages::ai::build_page(&win, &guide, &toast),
+        Some(PageId::Ai.slug()),
+    );
+    stack.add_named(
+        &pages::studio::build_page(&guide, &toast),
+        Some(PageId::Studio.slug()),
+    );
+    stack.add_named(
+        &pages::modes::build_page(&guide, &toast),
+        Some(PageId::Modes.slug()),
+    );
+    stack.add_named(
+        &pages::appearance::build_page(&win, &guide, &toast),
         Some(PageId::Appearance.slug()),
     );
-    stack.add_named(&pages::network::build_page(&win, &guide), Some(PageId::Network.slug()));
-    stack.add_named(&pages::device::build_page(&guide), Some(PageId::Device.slug()));
     stack.add_named(
-        &pages::privacy::build_page(&win, &guide),
+        &pages::network::build_page(&win, &guide, &toast),
+        Some(PageId::Network.slug()),
+    );
+    stack.add_named(
+        &pages::device::build_page(&guide, &toast),
+        Some(PageId::Device.slug()),
+    );
+    stack.add_named(
+        &pages::language::build_page(&guide, &toast),
+        Some(PageId::Language.slug()),
+    );
+    stack.add_named(
+        &pages::privacy::build_page(&win, &guide, &toast),
         Some(PageId::Privacy.slug()),
     );
-    stack.add_named(&pages::system::build_page(&win, &guide), Some(PageId::System.slug()));
     stack.add_named(
-        &pages::timemachine::build_page(&guide),
+        &pages::maintenance::build_page(&win, &guide, &toast),
+        Some(PageId::Maintenance.slug()),
+    );
+    stack.add_named(
+        &pages::timemachine::build_page(&guide, &toast),
         Some(PageId::TimeMachine.slug()),
+    );
+    stack.add_named(
+        &pages::about::build_page(&guide, &toast),
+        Some(PageId::About.slug()),
     );
 
     let overlay = Overlay::new();
@@ -192,10 +219,11 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         win_close.close();
     });
     overlay.add_overlay(&close_btn);
+    overlay.add_overlay(toast.widget());
 
     content_wrap.append(&overlay);
 
-    // Build grouped sidebar entries
+    // Build grouped sidebar entries with 32x32 pastel-squircle symbolic icon badges
     let nav_buttons: Rc<RefCell<Vec<(PageId, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     let section_headers: Rc<RefCell<Vec<(NavGroup, Label)>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -219,18 +247,32 @@ fn build_ui(app: &Application, initial_tab: PageId) {
             btn.add_css_class("nav-item");
             btn.set_hexpand(true);
 
-            let row = GtkBox::new(Orientation::Horizontal, 8);
+            let row = GtkBox::new(Orientation::Horizontal, 12);
             row.set_halign(Align::Start);
             row.set_valign(Align::Center);
 
-            let icon = Label::new(Some(meta.icon));
-            icon.add_css_class("nav-icon");
+            let badge = GtkBox::new(Orientation::Horizontal, 0);
+            badge.add_css_class("nav-icon-badge");
+            badge.add_css_class(meta.badge_class);
+            badge.set_halign(Align::Center);
+            badge.set_valign(Align::Center);
+            badge.set_size_request(32, 32);
+
+            let icon = Image::from_icon_name(meta.icon_name);
+            icon.set_pixel_size(18);
+            icon.set_halign(Align::Center);
+            icon.set_valign(Align::Center);
+            icon.set_hexpand(true);
+            icon.set_vexpand(true);
+            badge.append(&icon);
+
             let text = Label::new(Some(meta.title));
             text.add_css_class("nav-label");
             text.set_halign(Align::Start);
             text.set_xalign(0.0);
+            text.set_wrap(true);
 
-            row.append(&icon);
+            row.append(&badge);
             row.append(&text);
             btn.set_child(Some(&row));
 
@@ -267,7 +309,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     };
     select_page(initial_tab);
 
-    // Wire Smart Search fuzzy/intent filtering + instant jump to best match
+    // Universal Search fuzzy/intent filtering + instant jump to best match
     {
         let btns_c = nav_buttons.clone();
         let hdrs_c = section_headers.clone();
@@ -297,7 +339,6 @@ fn build_ui(app: &Application, initial_tab: PageId) {
                 }
             }
 
-            // Show section headers only if at least one child in that group is visible.
             for (group, hdr) in hdrs_c.borrow().iter() {
                 let has_visible = btns_c.borrow().iter().any(|(pid, btn)| {
                     btn.is_visible()
@@ -331,9 +372,6 @@ fn main() -> ExitCode {
         CliResult::Exit(code) => return code,
     };
 
-    // The Wayland app_id must be exactly `gulf-settings` so the dock can match the
-    // window to gulf-settings.desktop (StartupWMClass) and the hicolor icon.
-    // GApplication ids require a dot, so the id is carried via prgname/program class.
     glib::set_prgname(Some("gulf-settings"));
     glib::set_application_name("Gulf Settings");
 

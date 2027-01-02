@@ -1,8 +1,8 @@
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Button, EventControllerMotion,
-    EventControllerScroll, EventControllerScrollFlags, Label, Orientation, PolicyType,
+    Align, ApplicationWindow, Box as GtkBox, Button, DropDown, EventControllerMotion,
+    EventControllerScroll, EventControllerScrollFlags, Expander, Label, Orientation, PolicyType,
     ScrolledWindow, SpinButton, Widget, Window,
 };
 use std::cell::Cell;
@@ -49,6 +49,60 @@ pub fn set_css_flag<W: IsA<Widget>>(widget: &W, class_name: &str, enabled: bool)
     }
 }
 
+/// Floating bottom-center toast pill inside `gtk4::Overlay`.
+/// Never shifts page geometry and auto-fades after 2 seconds.
+#[derive(Clone)]
+pub struct FloatingToast {
+    label: Label,
+    gen: Rc<Cell<u64>>,
+}
+
+impl FloatingToast {
+    pub fn new() -> Self {
+        let label = Label::new(None);
+        label.add_css_class("floating-toast");
+        label.set_halign(Align::Center);
+        label.set_valign(Align::End);
+        label.set_margin_bottom(20);
+        label.set_can_target(false);
+        label.set_visible(false);
+        label.set_wrap(true);
+        label.set_max_width_chars(56);
+        Self {
+            label,
+            gen: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn widget(&self) -> &Label {
+        &self.label
+    }
+
+    pub fn show(&self, message: &str) {
+        self.display(message, false);
+    }
+
+    pub fn show_error(&self, message: &str) {
+        self.display(message, true);
+    }
+
+    fn display(&self, message: &str, is_error: bool) {
+        self.label.set_text(message);
+        set_css_flag(&self.label, "toast-error", is_error);
+        self.label.set_visible(true);
+
+        let next = self.gen.get().wrapping_add(1);
+        self.gen.set(next);
+        let gen_c = self.gen.clone();
+        let lbl_c = self.label.clone();
+        glib::timeout_add_local_once(Duration::from_millis(2000), move || {
+            if gen_c.get() == next {
+                lbl_c.set_visible(false);
+            }
+        });
+    }
+}
+
 /// Main right-pane scroller: vertical-only, kinetic, never overflows horizontally.
 pub fn make_page_scroll() -> ScrolledWindow {
     let scroll = ScrolledWindow::new();
@@ -63,8 +117,8 @@ pub fn make_page_scroll() -> ScrolledWindow {
 }
 
 /// Forwards vertical scroll (touchpad two-finger / wheel) to the enclosing
-/// `ScrolledWindow` while `widget` is not focused, so `SpinButton`/`Scale`
-/// never hijack page scrolling. A focused widget keeps its native behaviour.
+/// `ScrolledWindow` while `widget` is not focused, so sliders/spinners/dropdowns
+/// never hijack page scrolling.
 pub fn pass_scroll_to_parent<W: IsA<Widget>>(widget: &W) {
     let ctrl = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -74,6 +128,9 @@ pub fn pass_scroll_to_parent<W: IsA<Widget>>(widget: &W) {
             || w.focus_child().is_some()
             || w.downcast_ref::<SpinButton>()
                 .map(|s| s.has_focus())
+                .unwrap_or(false)
+            || w.downcast_ref::<DropDown>()
+                .map(|d| d.has_focus())
                 .unwrap_or(false);
         if focused {
             return glib::Propagation::Proceed;
@@ -91,8 +148,7 @@ pub fn pass_scroll_to_parent<W: IsA<Widget>>(widget: &W) {
     widget.add_controller(ctrl);
 }
 
-/// Collapsible frosted **Quick Guide** card (collapsed by default). Only
-/// meaningful settings attach hover hooks; the toggle lives at the sidebar bottom.
+/// Collapsible frosted **Quick Guide** card (collapsed by default).
 #[derive(Clone)]
 pub struct QuickGuide {
     root: GtkBox,
@@ -136,7 +192,6 @@ impl QuickGuide {
         &self.root
     }
 
-    /// Builds the sleek `? Quick Guide` toggle button that expands/collapses the card.
     pub fn make_toggle(&self) -> Button {
         let btn = Button::with_label("? Quick Guide");
         btn.add_css_class("guide-toggle");
@@ -160,8 +215,6 @@ impl QuickGuide {
         self.body_label.set_text(DEFAULT_GUIDE_BODY);
     }
 
-    /// Attaches a passive `EventControllerMotion` (never consumes scroll or
-    /// pointer events) that updates the Quick Guide card. No GTK tooltips.
     pub fn attach_hover<W: IsA<Widget>>(&self, widget: &W, title: &str, explanation: &str) {
         let motion = EventControllerMotion::new();
         motion.set_propagation_phase(gtk4::PropagationPhase::Bubble);
@@ -190,8 +243,7 @@ impl QuickGuide {
     }
 }
 
-/// Shared setting row: title, optional `Reboot` badge, 1-line subtitle and a
-/// right-side control. An empty `hover_help` skips the Quick Guide hover hook.
+/// Shared horizontal setting row with wrapped text and zero right-edge clipping.
 pub struct SettingRow {
     root: GtkBox,
 }
@@ -221,8 +273,8 @@ impl SettingRow {
         title_lbl.add_css_class("setting-title");
         title_lbl.set_halign(Align::Start);
         title_lbl.set_xalign(0.0);
+        title_lbl.set_hexpand(true);
         title_lbl.set_wrap(true);
-        title_lbl.set_max_width_chars(34);
         title_line.append(&title_lbl);
 
         if let Some(b) = badge {
@@ -233,14 +285,58 @@ impl SettingRow {
         sub_lbl.add_css_class("setting-subtitle");
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_xalign(0.0);
+        sub_lbl.set_hexpand(true);
         sub_lbl.set_wrap(true);
-        sub_lbl.set_max_width_chars(44);
 
         text_col.append(&title_line);
         text_col.append(&sub_lbl);
 
         control.set_valign(Align::Center);
         control.set_halign(Align::End);
+        control.set_hexpand(false);
+        root.append(&text_col);
+        root.append(control);
+
+        if !hover_help.is_empty() {
+            guide.attach_hover(&root, title, hover_help);
+        }
+
+        Self { root }
+    }
+
+    /// Vertical setting row for multi-pill groups or wide controls so nothing ever clips.
+    pub fn stacked<W: IsA<Widget>>(
+        guide: &QuickGuide,
+        title: &str,
+        subtitle: &str,
+        hover_help: &str,
+        control: &W,
+    ) -> Self {
+        let root = GtkBox::new(Orientation::Vertical, 8);
+        root.add_css_class("setting-row");
+        root.set_hexpand(true);
+
+        let text_col = GtkBox::new(Orientation::Vertical, 2);
+        text_col.set_hexpand(true);
+
+        let title_lbl = Label::new(Some(title));
+        title_lbl.add_css_class("setting-title");
+        title_lbl.set_halign(Align::Start);
+        title_lbl.set_xalign(0.0);
+        title_lbl.set_wrap(true);
+
+        let sub_lbl = Label::new(Some(subtitle));
+        sub_lbl.add_css_class("setting-subtitle");
+        sub_lbl.set_halign(Align::Start);
+        sub_lbl.set_xalign(0.0);
+        sub_lbl.set_wrap(true);
+
+        text_col.append(&title_lbl);
+        text_col.append(&sub_lbl);
+
+        control.set_halign(Align::Start);
+        control.set_hexpand(true);
+
         root.append(&text_col);
         root.append(control);
 
@@ -256,7 +352,7 @@ impl SettingRow {
     }
 }
 
-/// Shared action button. An empty `hover_help` skips the Quick Guide hover hook.
+/// Shared action button.
 pub struct HelpActionButton {
     button: Button,
 }
@@ -299,11 +395,13 @@ impl HelpActionButton {
         button.set_hexpand(true);
 
         let col = GtkBox::new(Orientation::Vertical, 2);
+        col.set_hexpand(true);
         let top = GtkBox::new(Orientation::Horizontal, 6);
         top.set_halign(Align::Start);
         let title_lbl = Label::new(Some(title));
         title_lbl.set_halign(Align::Start);
         title_lbl.set_xalign(0.0);
+        title_lbl.set_wrap(true);
         top.append(&title_lbl);
         if let Some(b) = badge {
             top.append(&make_badge(b));
@@ -314,7 +412,6 @@ impl HelpActionButton {
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_xalign(0.0);
         sub_lbl.set_wrap(true);
-        sub_lbl.set_max_width_chars(28);
 
         col.append(&top);
         col.append(&sub_lbl);
@@ -333,13 +430,14 @@ impl HelpActionButton {
 
 pub fn make_page_header(title: &str, subtitle: &str) -> GtkBox {
     let header = GtkBox::new(Orientation::Vertical, 3);
-    header.set_margin_bottom(6);
+    header.set_margin_bottom(4);
     header.set_margin_end(42);
 
     let title_lbl = Label::new(Some(title));
     title_lbl.add_css_class("page-title");
     title_lbl.set_halign(Align::Start);
     title_lbl.set_xalign(0.0);
+    title_lbl.set_wrap(true);
 
     let sub_lbl = Label::new(Some(subtitle));
     sub_lbl.add_css_class("page-subtitle");
@@ -363,6 +461,7 @@ pub fn make_section_card(title: &str, subtitle: Option<&str>) -> GtkBox {
             t.add_css_class("section-title");
             t.set_halign(Align::Start);
             t.set_xalign(0.0);
+            t.set_wrap(true);
             hdr.append(&t);
         }
         if let Some(sub) = subtitle {
@@ -379,31 +478,28 @@ pub fn make_section_card(title: &str, subtitle: Option<&str>) -> GtkBox {
     card
 }
 
+/// Collapsible 3-tier `Advanced` expander (collapsed by default).
+pub fn make_advanced_expander(title: &str) -> (Expander, GtkBox) {
+    let expander = Expander::new(Some(title));
+    expander.add_css_class("advanced-expander");
+    expander.set_expanded(false);
+
+    let inner = GtkBox::new(Orientation::Vertical, 10);
+    inner.set_margin_top(6);
+    inner.set_margin_bottom(8);
+    inner.set_margin_start(6);
+    inner.set_margin_end(6);
+    expander.set_child(Some(&inner));
+    (expander, inner)
+}
+
 pub fn make_divider() -> GtkBox {
     let line = GtkBox::new(Orientation::Horizontal, 0);
     line.add_css_class("row-divider");
     line
 }
 
-pub fn show_toast(toast: &Label, message: &str, is_error: bool) {
-    toast.set_text(message);
-    if is_error {
-        toast.add_css_class("toast-error");
-    } else {
-        toast.remove_css_class("toast-error");
-    }
-    toast.set_visible(true);
-
-    let toast_clone = toast.clone();
-    let expected = message.to_string();
-    glib::timeout_add_local_once(Duration::from_millis(3200), move || {
-        if toast_clone.text().as_str() == expected.as_str() {
-            toast_clone.set_visible(false);
-        }
-    });
-}
-
-/// Modern GTK4 modal confirmation dialog (avoids deprecated `MessageDialog`).
+/// Modern GTK4 modal confirmation dialog.
 pub fn show_confirm_dialog<F>(
     parent: &ApplicationWindow,
     title: &str,

@@ -46,12 +46,8 @@ layout {
     gaps 12
 
     focus-ring {
-        off
-    }
-
-    border {
         width 2
-        active-gradient from="#10b981" to="#d4af37" angle=45
+        active-color "#0d9488"
         inactive-color "#ffffff22"
     }
 
@@ -95,7 +91,7 @@ blur {
 
 // Rounded corners globally
 window-rule {
-    geometry-corner-radius 12
+    geometry-corner-radius 12.0
     clip-to-geometry true
 }
 
@@ -164,5 +160,3 @@ binds {
     Mod+Shift+4 { move-column-to-workspace 4; }
     Mod+Shift+5 { move-column-to-workspace 5; }
 }
-
-include optional=true "~/.config/niri/gulf-user.kdl"

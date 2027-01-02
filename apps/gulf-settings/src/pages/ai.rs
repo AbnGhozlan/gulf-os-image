@@ -1,8 +1,7 @@
 use crate::state::{self, AiConfig};
 use crate::widgets::{
-    make_page_scroll,
-    make_divider, make_page_header, make_section_card, set_css_flag, show_confirm_dialog,
-    show_toast, HelpActionButton, QuickGuide, SettingRow,
+    make_divider, make_page_header, make_page_scroll, make_section_card, set_css_flag,
+    show_confirm_dialog, FloatingToast, HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -56,7 +55,7 @@ fn test_ai_connection(
             let out = Command::new("curl")
                 .args(["-sS", "--max-time", "4", "-w", "\n%{http_code}", &url])
                 .output()
-                .map_err(|e| format!("Could not run curl: {}", e))?;
+                .map_err(|_| "Connection check is unavailable.".to_string())?;
             if !out.status.success() {
                 return Err(format!("Could not reach Ollama at {}", base));
             }
@@ -103,7 +102,7 @@ fn test_ai_connection(
                     "https://api.groq.com/openai/v1/models",
                 ])
                 .output()
-                .map_err(|e| format!("Could not run curl: {}", e))?;
+                .map_err(|_| "Connection check is unavailable.".to_string())?;
             if !out.status.success() {
                 return Err("Network error reaching Groq API.".to_string());
             }
@@ -133,7 +132,7 @@ fn test_ai_connection(
             let out = Command::new("curl")
                 .args(["-sS", "--max-time", "6", "-w", "\n%{http_code}", &url])
                 .output()
-                .map_err(|e| format!("Could not run curl: {}", e))?;
+                .map_err(|_| "Connection check is unavailable.".to_string())?;
             if !out.status.success() {
                 return Err("Network error reaching Gemini API.".to_string());
             }
@@ -178,7 +177,11 @@ fn make_secret_row(entry: &Entry, placeholder: &str) -> GtkBox {
     wrap
 }
 
-pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(
+    parent: &ApplicationWindow,
+    guide: &QuickGuide,
+    toast: &FloatingToast,
+) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -192,12 +195,6 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         "AI & Providers",
         "Choose how Gulf AI answers, configure API keys, and control privacy features.",
     ));
-
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
 
     let initial = state::load_ai_config();
     let ram_gb = state::total_ram_gb();
@@ -312,7 +309,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     // ── Cloud API Keys Card ──────────────────────────────────────────────────
     let keys_card = make_section_card(
         "Online Provider Keys",
-        Some("Keys are stored locally in ~/.config/gulf-os/ai.json and never synced to the greeter."),
+        Some("Your keys stay private on this device and are never shared with the login screen."),
     );
 
     let gemini_key_entry = Entry::new();
@@ -428,8 +425,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     let smart_clip_row = SettingRow::new(
         guide,
         "Smart Clipboard Bubbles",
-        "Offer quick AI actions when you copy errors, JSON, or long links.",
-        "Detection runs locally with lightweight heuristics and never sends data unless you click.\nSaves to ai.json and applies right away.",
+        "Offer quick AI actions when you copy errors, code, or long links.",
+        "Detection runs locally and never sends data unless you click.",
         None,
         &smart_clip_switch,
     );
@@ -439,8 +436,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     let follow_along_row = SettingRow::new(
         guide,
         "AI FollowAlong",
-        "Show Translate, Summarize, Explain, and Rewrite pill near selections.",
-        "Only reads the highlighted text when you tap one of the quick actions.\nSaves to ai.json and applies right away.",
+        "Show Translate, Summarize, Explain, and Rewrite near selected text.",
+        "Only reads highlighted text when you choose an action.",
         None,
         &follow_along_switch,
     );
@@ -449,15 +446,15 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Clear Chat History",
         "Clear Chat History",
-        "Removes all saved Gulf AI conversation threads from ~/.config/gulf-os/chats.json.\nAsks for confirmation first and cannot be undone.",
+        "Removes all saved Gulf AI conversations after confirmation.",
         None,
         "danger-btn",
     );
     let clear_row = SettingRow::new(
         guide,
         "Chat History",
-        "Delete saved local conversation threads from disk.",
-        "Clears ~/.config/gulf-os/chats.json without touching your API keys or companion.\nAsks for confirmation before erasing.",
+        "Delete saved local conversation threads from this device.",
+        "Leaves your API keys and companion untouched.",
         None,
         clear_btn.button(),
     );
@@ -469,7 +466,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         show_confirm_dialog(
             &parent_c,
             "Clear Chat History?",
-            "All saved Gulf AI conversations in ~/.config/gulf-os/chats.json will be permanently deleted. Your API keys and settings will stay intact.",
+            "All saved Gulf AI conversations will be permanently deleted. Your API keys and settings will stay intact.",
             "Clear History",
             true,
             move || match state::clear_chat_history() {
@@ -479,9 +476,9 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                     } else {
                         format!("Cleared {} saved conversation(s).", n)
                     };
-                    show_toast(&toast_ok, &msg, false);
+                    toast_ok.show(&msg);
                 }
-                Err(err) => show_toast(&toast_ok, &err, true),
+                Err(err) => toast_ok.show_error(&err),
             },
         );
     });
@@ -692,12 +689,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         };
 
         match state::save_ai_config(&cfg) {
-            Ok(()) => show_toast(
-                &toast_save,
-                "Saved AI settings to ~/.config/gulf-os/ai.json",
-                false,
-            ),
-            Err(err) => show_toast(&toast_save, &err, true),
+            Ok(()) => toast_save.show("AI settings saved"),
+            Err(err) => toast_save.show_error(&err),
         }
     });
 

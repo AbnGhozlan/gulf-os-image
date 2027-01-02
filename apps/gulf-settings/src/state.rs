@@ -60,10 +60,6 @@ pub fn modes_config_path() -> PathBuf {
     config_dir().join("modes.json")
 }
 
-pub fn pinned_clipboard_path() -> PathBuf {
-    config_dir().join("pinned_clipboard.json")
-}
-
 pub fn appearance_config_path() -> PathBuf {
     config_dir().join("appearance.json")
 }
@@ -75,6 +71,11 @@ pub fn niri_prefs_path() -> PathBuf {
 pub fn niri_user_kdl_path() -> PathBuf {
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     PathBuf::from(home).join(".config/niri/gulf-user.kdl")
+}
+
+pub fn niri_entrypoint_path() -> PathBuf {
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/niri/config.kdl")
 }
 
 /// Best-effort sync of non-sensitive JSON to `/var/lib/gulf-os/greeter-state/<filename>`
@@ -103,9 +104,27 @@ pub fn sync_greeter_state_json(filename: &str, json: &str) {
 
 fn write_json_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create directory: {}", e))?;
+        fs::create_dir_all(parent).map_err(|_| "Could not prepare settings storage.".to_string())?;
     }
-    fs::write(path, content).map_err(|e| format!("Could not write {}: {}", path.display(), e))
+    fs::write(path, content).map_err(|_| "Could not save settings.".to_string())
+}
+
+fn write_json_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Err("Could not prepare settings storage.".to_string());
+    };
+    fs::create_dir_all(parent).map_err(|_| "Could not prepare settings storage.".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings");
+    let tmp = parent.join(format!(".{}.{}.tmp", name, std::process::id()));
+    fs::write(&tmp, content).map_err(|_| "Could not save settings.".to_string())?;
+    if fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&tmp);
+    fs::write(path, content).map_err(|_| "Could not save settings.".to_string())
 }
 
 // ── AI Config (`~/.config/gulf-os/ai.json`) ─────────────────────────────────
@@ -426,96 +445,67 @@ pub fn slugify_mode_id(name: &str, existing: &[EntryMode], skip_idx: Option<usiz
     format!("{}-custom", base)
 }
 
-// ── Pinned Clipboard (`~/.config/gulf-os/pinned_clipboard.json`) ─────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PinnedSnippet {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub content: String,
-}
-
-impl PinnedSnippet {
-    pub fn new(label: String, content: String) -> Self {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        Self {
-            id: format!("pin-{}", ts),
-            label,
-            content,
-        }
-    }
-}
-
-pub fn load_pinned_clipboard() -> Vec<PinnedSnippet> {
-    let path = pinned_clipboard_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    if let Ok(items) = serde_json::from_str::<Vec<PinnedSnippet>>(&raw) {
-        return items;
-    }
-    // Support simple string array format if created externally.
-    if let Ok(lines) = serde_json::from_str::<Vec<String>>(&raw) {
-        return lines
-            .into_iter()
-            .enumerate()
-            .map(|(i, content)| {
-                let first_line = content.lines().next().unwrap_or("Snippet");
-                let label: String = first_line.chars().take(36).collect();
-                PinnedSnippet {
-                    id: format!("pin-import-{}", i + 1),
-                    label: if label.trim().is_empty() {
-                        format!("Snippet {}", i + 1)
-                    } else {
-                        label
-                    },
-                    content,
-                }
-            })
-            .collect();
-    }
-    Vec::new()
-}
-
-pub fn save_pinned_clipboard(items: &[PinnedSnippet]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(items)
-        .map_err(|e| format!("Failed to serialize snippets: {}", e))?;
-    write_json_file(&pinned_clipboard_path(), &format!("{}\n", json))
-}
-
 // ── Appearance Config (`~/.config/gulf-os/appearance.json`) ──────────────────
 
 fn default_glass_style() -> String {
     "clear".to_string()
 }
-fn default_effects_level() -> String {
-    "smooth".to_string()
-}
 fn default_theme_mode() -> String {
     "light".to_string()
 }
-fn default_login_clock_font() -> String {
+fn default_accent_color() -> String {
+    "teal".to_string()
+}
+fn default_dock_size() -> String {
+    "normal".to_string()
+}
+fn default_clock_font() -> String {
     "Montserrat".to_string()
+}
+
+pub fn normalize_accent(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blue" | "ocean-blue" => "blue",
+        "gold" | "sand-gold" => "gold",
+        "graphite" | "slate" => "graphite",
+        _ => "teal",
+    }
+}
+
+pub fn normalize_theme_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "midnight" | "dark" => "midnight",
+        "auto" => "auto",
+        _ => "light",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppearanceConfig {
     #[serde(default = "default_glass_style")]
     pub glass_style: String,
-    #[serde(default = "default_effects_level")]
-    pub effects_level: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
     #[serde(default)]
-    pub wallpaper_path: String,
-    #[serde(default = "default_login_clock_font")]
-    pub login_clock_font: String,
+    pub wallpaper_path: Option<String>,
+    #[serde(default = "default_dock_size")]
+    pub dock_size: String,
+    #[serde(default = "default_true")]
+    pub show_widget_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_weather: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_tasks: bool,
+    #[serde(default = "default_true")]
+    pub clock_24h: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_clock_font", alias = "login_clock_font")]
+    pub clock_font: String,
     #[serde(default)]
     pub eye_break_reminder: bool,
 }
@@ -524,10 +514,17 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             glass_style: default_glass_style(),
-            effects_level: default_effects_level(),
             theme_mode: default_theme_mode(),
-            wallpaper_path: String::new(),
-            login_clock_font: default_login_clock_font(),
+            accent_color: default_accent_color(),
+            wallpaper_path: None,
+            dock_size: default_dock_size(),
+            show_widget_clock: true,
+            show_widget_weather: true,
+            show_widget_stats: true,
+            show_widget_tasks: true,
+            clock_24h: true,
+            reduced_motion: false,
+            clock_font: default_clock_font(),
             eye_break_reminder: false,
         }
     }
@@ -536,7 +533,27 @@ impl Default for AppearanceConfig {
 pub fn load_appearance_config() -> AppearanceConfig {
     let path = appearance_config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppearanceConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppearanceConfig>(&raw) {
+            cfg.theme_mode = normalize_theme_mode(&cfg.theme_mode).to_string();
+            cfg.accent_color = normalize_accent(&cfg.accent_color).to_string();
+            cfg.glass_style = if cfg.glass_style.eq_ignore_ascii_case("tinted") {
+                "tinted".to_string()
+            } else {
+                "clear".to_string()
+            };
+            cfg.dock_size = match cfg.dock_size.trim().to_ascii_lowercase().as_str() {
+                "compact" => "compact".to_string(),
+                "large" => "large".to_string(),
+                _ => "normal".to_string(),
+            };
+            if cfg
+                .wallpaper_path
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(false)
+            {
+                cfg.wallpaper_path = None;
+            }
             return cfg;
         }
     }
@@ -545,9 +562,9 @@ pub fn load_appearance_config() -> AppearanceConfig {
 
 pub fn save_appearance_config(cfg: &AppearanceConfig) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg)
-        .map_err(|e| format!("Failed to serialize appearance config: {}", e))?;
+        .map_err(|_| "Could not serialize appearance settings.".to_string())?;
     let content = format!("{}\n", json);
-    write_json_file(&appearance_config_path(), &content)?;
+    write_json_file_atomic(&appearance_config_path(), &content)?;
     sync_greeter_state_json("appearance.json", &content);
     Ok(())
 }
@@ -561,7 +578,13 @@ fn default_corner_radius() -> u32 {
     12
 }
 fn default_accent_preset() -> String {
-    "gulf-teal".to_string()
+    "teal".to_string()
+}
+fn default_keyboard_layout() -> String {
+    "us,ara".to_string()
+}
+fn default_keyboard_toggle() -> String {
+    "grp:alt_shift_toggle".to_string()
 }
 pub fn default_sensitive_app_ids() -> Vec<String> {
     vec![
@@ -590,6 +613,10 @@ pub struct NiriPrefs {
     pub accent_preset: String,
     #[serde(default)]
     pub natural_scroll: bool,
+    #[serde(default = "default_keyboard_layout")]
+    pub keyboard_layout: String,
+    #[serde(default = "default_keyboard_toggle")]
+    pub keyboard_toggle: String,
     #[serde(default)]
     pub hide_sensitive_apps_screencast: bool,
     #[serde(default = "default_sensitive_app_ids")]
@@ -605,6 +632,8 @@ impl Default for NiriPrefs {
             corner_radius: default_corner_radius(),
             accent_preset: default_accent_preset(),
             natural_scroll: false,
+            keyboard_layout: default_keyboard_layout(),
+            keyboard_toggle: default_keyboard_toggle(),
             hide_sensitive_apps_screencast: false,
             sensitive_app_ids: default_sensitive_app_ids(),
             red_border_on_share: true,
@@ -618,6 +647,13 @@ pub fn load_niri_prefs() -> NiriPrefs {
         if let Ok(mut prefs) = serde_json::from_str::<NiriPrefs>(&raw) {
             prefs.window_gaps = prefs.window_gaps.clamp(4, 24);
             prefs.corner_radius = prefs.corner_radius.clamp(0, 24);
+            prefs.accent_preset = normalize_accent(&prefs.accent_preset).to_string();
+            if prefs.keyboard_layout.trim().is_empty() {
+                prefs.keyboard_layout = default_keyboard_layout();
+            }
+            if prefs.keyboard_toggle.trim().is_empty() {
+                prefs.keyboard_toggle = default_keyboard_toggle();
+            }
             return prefs;
         }
     }
@@ -628,12 +664,13 @@ pub fn save_niri_prefs_json(prefs: &NiriPrefs) -> Result<(), String> {
     let mut normalized = prefs.clone();
     normalized.window_gaps = normalized.window_gaps.clamp(4, 24);
     normalized.corner_radius = normalized.corner_radius.clamp(0, 24);
+    normalized.accent_preset = normalize_accent(&normalized.accent_preset).to_string();
     let json = serde_json::to_string_pretty(&normalized)
-        .map_err(|e| format!("Failed to serialize Niri preferences: {}", e))?;
-    write_json_file(&niri_prefs_path(), &format!("{}\n", json))
+        .map_err(|_| "Could not serialize layout preferences.".to_string())?;
+    write_json_file_atomic(&niri_prefs_path(), &format!("{}\n", json))
 }
 
-// ── Gulf Profile Backup (`~/Gulf-OS-Profile-Backup.json`) ────────────────────
+// ── Gulf Profile Backup ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GulfProfileBackup {
@@ -644,8 +681,6 @@ pub struct GulfProfileBackup {
     pub companion: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pinned_clipboard: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -663,35 +698,33 @@ pub fn export_profile_backup() -> Result<PathBuf, String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // Intentionally excludes ai.json so API keys are never exported.
+    // Intentionally excludes AI API keys.
     let backup = GulfProfileBackup {
-        format_version: 1,
+        format_version: 2,
         exported_at_unix,
-        note: "Gulf OS portable profile backup (ai.json API keys excluded)".to_string(),
+        note: "Gulf OS portable profile backup (AI keys excluded)".to_string(),
         companion: read_optional_json(&companion_config_path()),
         modes: read_optional_json(&modes_config_path()),
-        pinned_clipboard: read_optional_json(&pinned_clipboard_path()),
         appearance: read_optional_json(&appearance_config_path()),
         niri_prefs: read_optional_json(&niri_prefs_path()),
     };
 
     let json = serde_json::to_string_pretty(&backup)
-        .map_err(|e| format!("Failed to serialize profile backup: {}", e))?;
+        .map_err(|_| "Could not create profile backup.".to_string())?;
 
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let dest = PathBuf::from(home).join("Gulf-OS-Profile-Backup.json");
     fs::write(&dest, format!("{}\n", json))
-        .map_err(|e| format!("Could not write {}: {}", dest.display(), e))?;
+        .map_err(|_| "Could not write backup file to your home folder.".to_string())?;
     Ok(dest)
 }
 
 pub fn import_profile_backup(
     path: &Path,
 ) -> Result<(usize, Option<AppearanceConfig>, Option<NiriPrefs>), String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+    let raw = fs::read_to_string(path).map_err(|_| "Could not read backup file.".to_string())?;
     let backup = serde_json::from_str::<GulfProfileBackup>(&raw)
-        .map_err(|e| format!("Invalid backup file format: {}", e))?;
+        .map_err(|_| "That file is not a valid Gulf OS profile backup.".to_string())?;
 
     let mut restored = 0usize;
     let mut restored_appearance: Option<AppearanceConfig> = None;
@@ -699,32 +732,27 @@ pub fn import_profile_backup(
 
     if let Some(val) = backup.companion {
         let json = serde_json::to_string_pretty(&val)
-            .map_err(|e| format!("Invalid companion data: {}", e))?;
+            .map_err(|_| "Invalid companion settings in backup.".to_string())?;
         let content = format!("{}\n", json);
-        write_json_file(&companion_config_path(), &content)?;
+        write_json_file_atomic(&companion_config_path(), &content)?;
         sync_greeter_state_json("companion.json", &content);
         restored += 1;
     }
 
     if let Some(val) = backup.modes {
-        let json =
-            serde_json::to_string_pretty(&val).map_err(|e| format!("Invalid modes data: {}", e))?;
+        let json = serde_json::to_string_pretty(&val)
+            .map_err(|_| "Invalid entry modes in backup.".to_string())?;
         let content = format!("{}\n", json);
-        write_json_file(&modes_config_path(), &content)?;
+        write_json_file_atomic(&modes_config_path(), &content)?;
         sync_greeter_state_json("modes.json", &content);
         restored += 1;
     }
 
-    if let Some(val) = backup.pinned_clipboard {
-        let json = serde_json::to_string_pretty(&val)
-            .map_err(|e| format!("Invalid clipboard data: {}", e))?;
-        write_json_file(&pinned_clipboard_path(), &format!("{}\n", json))?;
-        restored += 1;
-    }
-
     if let Some(val) = backup.appearance {
-        let cfg = serde_json::from_value::<AppearanceConfig>(val)
-            .map_err(|e| format!("Invalid appearance data: {}", e))?;
+        let mut cfg = serde_json::from_value::<AppearanceConfig>(val)
+            .map_err(|_| "Invalid appearance settings in backup.".to_string())?;
+        cfg.theme_mode = normalize_theme_mode(&cfg.theme_mode).to_string();
+        cfg.accent_color = normalize_accent(&cfg.accent_color).to_string();
         save_appearance_config(&cfg)?;
         restored_appearance = Some(cfg);
         restored += 1;
@@ -732,9 +760,10 @@ pub fn import_profile_backup(
 
     if let Some(val) = backup.niri_prefs {
         let mut prefs = serde_json::from_value::<NiriPrefs>(val)
-            .map_err(|e| format!("Invalid Niri preferences data: {}", e))?;
+            .map_err(|_| "Invalid layout preferences in backup.".to_string())?;
         prefs.window_gaps = prefs.window_gaps.clamp(4, 24);
         prefs.corner_radius = prefs.corner_radius.clamp(0, 24);
+        prefs.accent_preset = normalize_accent(&prefs.accent_preset).to_string();
         save_niri_prefs_json(&prefs)?;
         restored_niri = Some(prefs);
         restored += 1;
@@ -755,21 +784,20 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("wl-copy not available: {}", e))?;
+        .map_err(|_| "Clipboard utility is unavailable.".to_string())?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(text.as_bytes())
-            .map_err(|e| format!("Failed to write to wl-copy: {}", e))?;
+            .map_err(|_| "Could not copy text to clipboard.".to_string())?;
     }
-    // Wait briefly so clipboard transfer completes cleanly.
     let status = child
         .wait()
-        .map_err(|e| format!("wl-copy failed: {}", e))?;
+        .map_err(|_| "Could not copy text to clipboard.".to_string())?;
     if status.success() {
         Ok(())
     } else {
-        Err("wl-copy exited with an error.".to_string())
+        Err("Could not copy text to clipboard.".to_string())
     }
 }
 

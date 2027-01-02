@@ -2,17 +2,23 @@ use crate::niri_kdl;
 use crate::state;
 use crate::style;
 use crate::widgets::{
-    make_divider, make_page_header, make_page_scroll, make_section_card, show_confirm_dialog,
-    show_toast, QuickGuide, SettingRow,
+    make_advanced_expander, make_divider, make_page_header, make_page_scroll, make_section_card,
+    set_css_flag, show_confirm_dialog, FloatingToast, QuickGuide, SettingRow,
 };
+use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Button, Entry, FileDialog, FileFilter, Label,
-    Orientation, ScrolledWindow, Switch,
+    Align, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition, FileDialog,
+    FileFilter, FlowBox, IconTheme, Image, Label, Orientation, PolicyType, ScrolledWindow,
+    SelectionMode, Switch,
 };
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,9 +49,21 @@ const PROTECTED_PROCESSES: &[&str] = &[
     "xdg-desktop-portal-gtk",
     "xdg-desktop-portal-gnome",
     "gvfsd",
+    "gvfsd-fuse",
     "at-spi-bus-launcher",
+    "at-spi2-registryd",
     "spice-vdagent",
+    "sh",
+    "bash",
+    "zsh",
 ];
+
+#[derive(Debug, Clone)]
+struct InstalledApp {
+    app_id: String,
+    name: String,
+    icon_name: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 struct ProcessEntry {
@@ -54,27 +72,131 @@ struct ProcessEntry {
     rss_mb: f64,
 }
 
-fn read_uid_from_status(raw: &str) -> Option<u32> {
-    raw.lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|s| s.parse::<u32>().ok())
+fn scan_installed_apps() -> Vec<InstalledApp> {
+    let mut dirs = vec!["/usr/share/applications".to_string()];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(format!("{}/.local/share/applications", home));
+    }
+
+    let mut seen = HashSet::new();
+    let mut apps = Vec::new();
+
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(Path::new(&dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if stem.is_empty() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+
+            let mut in_entry = false;
+            let mut name = String::new();
+            let mut icon = None;
+            let mut wm_class = None;
+            let mut hidden = false;
+
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    in_entry = t == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some(v) = t.strip_prefix("Name=") {
+                    if name.is_empty() {
+                        name = v.trim().to_string();
+                    }
+                } else if let Some(v) = t.strip_prefix("Icon=") {
+                    let s = v.trim();
+                    if !s.is_empty() {
+                        icon = Some(s.to_string());
+                    }
+                } else if let Some(v) = t.strip_prefix("StartupWMClass=") {
+                    let s = v.trim();
+                    if !s.is_empty() {
+                        wm_class = Some(s.to_string());
+                    }
+                } else if let Some(v) = t.strip_prefix("NoDisplay=") {
+                    if v.trim().eq_ignore_ascii_case("true") {
+                        hidden = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("Hidden=") {
+                    if v.trim().eq_ignore_ascii_case("true") {
+                        hidden = true;
+                    }
+                }
+            }
+
+            if hidden || name.is_empty() {
+                continue;
+            }
+            let app_id = wm_class.unwrap_or(stem);
+            if seen.insert(app_id.to_ascii_lowercase()) {
+                apps.push(InstalledApp {
+                    app_id,
+                    name,
+                    icon_name: icon,
+                });
+            }
+        }
+    }
+
+    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps
 }
 
+fn friendly_proc_name(comm: &str, cmdline: &str) -> String {
+    let base = cmdline
+        .split('\0')
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let raw = if !base.is_empty() && base.len() < 36 && !base.starts_with('-') {
+        base
+    } else {
+        comm
+    };
+    let clean = raw.trim();
+    let mut chars = clean.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => comm.to_string(),
+    }
+}
+
+/// Fast pure-Rust `/proc` scanner using `statm`, `comm`, and `cmdline` (<50ms).
 fn scan_background_processes() -> Vec<ProcessEntry> {
     let my_pid = std::process::id();
-    let my_uid = fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|raw| read_uid_from_status(&raw));
-    let Some(uid) = my_uid else {
+    let Ok(self_meta) = fs::metadata("/proc/self") else {
         return Vec::new();
     };
+    let uid = self_meta.uid();
 
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
 
+    let page_bytes = 4096u64;
     let mut procs = Vec::new();
+
     for entry in entries.flatten() {
         let fname = entry.file_name();
         let Ok(pid) = fname.to_string_lossy().parse::<u32>() else {
@@ -83,42 +205,45 @@ fn scan_background_processes() -> Vec<ProcessEntry> {
         if pid == my_pid {
             continue;
         }
-        let status_path = entry.path().join("status");
-        let Ok(status) = fs::read_to_string(&status_path) else {
+        let p = entry.path();
+        let Ok(meta) = fs::metadata(&p) else {
             continue;
         };
-        if read_uid_from_status(&status) != Some(uid) {
+        if meta.uid() != uid {
+            continue;
+        }
+        let Ok(statm) = fs::read_to_string(p.join("statm")) else {
+            continue;
+        };
+        let resident_pages = statm
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let rss_mb = (resident_pages.saturating_mul(page_bytes)) as f64 / (1024.0 * 1024.0);
+        if rss_mb < 2.0 {
             continue;
         }
 
-        let mut name = String::new();
-        let mut rss_kb: u64 = 0;
-        for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("Name:") {
-                name = rest.trim().to_string();
-            } else if let Some(rest) = line.strip_prefix("VmRSS:") {
-                rss_kb = rest
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0);
-            }
-        }
-
-        if name.is_empty() || rss_kb < 1024 {
-            continue;
-        }
-        if PROTECTED_PROCESSES
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&name))
+        let comm = fs::read_to_string(p.join("comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if comm.is_empty()
+            || PROTECTED_PROCESSES
+                .iter()
+                .any(|prot| prot.eq_ignore_ascii_case(&comm))
         {
             continue;
         }
 
+        let cmdline = fs::read_to_string(p.join("cmdline")).unwrap_or_default();
+        let display_name = friendly_proc_name(&comm, &cmdline);
+
         procs.push(ProcessEntry {
             pid,
-            name,
-            rss_mb: rss_kb as f64 / 1024.0,
+            name: display_name,
+            rss_mb,
         });
     }
 
@@ -127,23 +252,81 @@ fn scan_background_processes() -> Vec<ProcessEntry> {
             .partial_cmp(&a.rss_mb)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    procs.truncate(10);
+    procs.truncate(12);
     procs
 }
 
-fn parse_app_ids(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+fn is_id_protected(selected: &[String], app_id: &str) -> bool {
+    selected.iter().any(|s| s.eq_ignore_ascii_case(app_id))
+}
+
+fn save_privacy_prefs(hide: bool, red: bool, ids: Vec<String>, toast: &FloatingToast) {
+    let mut merged = state::load_niri_prefs();
+    merged.hide_sensitive_apps_screencast = hide;
+    merged.red_border_on_share = red;
+    merged.sensitive_app_ids = ids;
+    if let Err(err) = niri_kdl::save_and_write_niri_prefs(&merged) {
+        toast.show_error(&err);
+    }
+}
+
+fn render_custom_chips(
+    container: &FlowBox,
+    selected_ids: &Rc<RefCell<Vec<String>>>,
+    installed_ids: &Rc<RefCell<HashSet<String>>>,
+    hide_sw: &Switch,
+    red_sw: &Switch,
+    toast: &FloatingToast,
+) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    let known = installed_ids.borrow();
+    let custom: Vec<String> = selected_ids
+        .borrow()
+        .iter()
+        .filter(|id| !known.contains(&id.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+    drop(known);
+
+    for id in custom {
+        let chip = GtkBox::new(Orientation::Horizontal, 4);
+        chip.add_css_class("custom-id-chip");
+        let lbl = Label::new(Some(&id));
+        lbl.add_css_class("setting-subtitle");
+        let rm_btn = Button::with_label("×");
+        rm_btn.add_css_class("eye-btn");
+
+        let sel_c = selected_ids.clone();
+        let cont_c = container.clone();
+        let inst_c = installed_ids.clone();
+        let h_c = hide_sw.clone();
+        let r_c = red_sw.clone();
+        let t_c = toast.clone();
+        let id_rm = id.clone();
+        rm_btn.connect_clicked(move |_| {
+            let next_ids = {
+                let mut list = sel_c.borrow_mut();
+                list.retain(|x| !x.eq_ignore_ascii_case(&id_rm));
+                list.clone()
+            };
+            save_privacy_prefs(h_c.is_active(), r_c.is_active(), next_ids, &t_c);
+            render_custom_chips(&cont_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
+        });
+
+        chip.append(&lbl);
+        chip.append(&rm_btn);
+        container.insert(&chip, -1);
+    }
 }
 
 fn render_process_rows(
     container: &GtkBox,
     procs: Vec<ProcessEntry>,
     parent: &ApplicationWindow,
-    toast: &Label,
-    on_refresh: &Rc<dyn Fn()>,
+    toast: &FloatingToast,
+    btn_refresh: &Button,
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -169,7 +352,7 @@ fn render_process_rows(
         name_lbl.add_css_class("setting-title");
         name_lbl.set_halign(Align::Start);
         name_lbl.set_xalign(0.0);
-        let pid_lbl = Label::new(Some(&format!("PID {}", proc_item.pid)));
+        let pid_lbl = Label::new(Some(&format!("Process {}", proc_item.pid)));
         pid_lbl.add_css_class("setting-subtitle");
         pid_lbl.set_halign(Align::Start);
         pid_lbl.set_xalign(0.0);
@@ -186,58 +369,55 @@ fn render_process_rows(
 
         let parent_c = parent.clone();
         let toast_c = toast.clone();
-        let refresh_c = on_refresh.clone();
+        let cont_c = container.clone();
+        let btn_ref_c = btn_refresh.clone();
         let p_name = proc_item.name.clone();
         let pid = proc_item.pid;
         end_btn.connect_clicked(move |_| {
             let name_ok = p_name.clone();
             let t_ok = toast_c.clone();
-            let r_ok = refresh_c.clone();
+            let p_ok = parent_c.clone();
+            let c_ok = cont_c.clone();
+            let br_ok = btn_ref_c.clone();
             show_confirm_dialog(
                 &parent_c,
                 "End Background App?",
-                &format!(
-                    "Send a graceful stop signal (SIGTERM) to \"{}\" (PID {})?",
-                    p_name, pid
-                ),
-                "End Process",
+                &format!("Ask \"{}\" to close now?", p_name),
+                "End App",
                 true,
                 move || {
                     let pid_str = pid.to_string();
                     let name_bg = name_ok.clone();
                     let t_bg = t_ok.clone();
-                    let r_bg = r_ok.clone();
+                    let p_bg = p_ok.clone();
+                    let c_bg = c_ok.clone();
+                    let br_bg = br_ok.clone();
                     state::spawn_bg(
                         move || {
                             Command::new("kill")
                                 .args(["-TERM", &pid_str])
                                 .output()
-                                .map_err(|e| format!("Could not stop process: {}", e))
-                                .and_then(|o| {
-                                    if o.status.success() {
-                                        Ok(())
-                                    } else {
-                                        Err(format!(
-                                            "Could not stop {} (it may have already exited).",
-                                            name_bg
-                                        ))
-                                    }
-                                })
+                                .map(|o| o.status.success())
+                                .unwrap_or(false)
                         },
-                        move |res| match res {
-                            Ok(()) => {
-                                show_toast(
-                                    &t_bg,
-                                    &format!("Sent stop signal to {}.", name_ok),
-                                    false,
-                                );
-                                let r_later = r_bg.clone();
+                        move |ok| {
+                            if ok {
+                                t_bg.show(&format!("Stopped {}", name_bg));
+                                let p_re = p_bg.clone();
+                                let c_re = c_bg.clone();
+                                let t_re = t_bg.clone();
+                                let br_re = br_bg.clone();
                                 glib::timeout_add_local_once(
                                     Duration::from_millis(350),
-                                    move || r_later(),
+                                    move || {
+                                        state::spawn_bg(scan_background_processes, move |list| {
+                                            render_process_rows(&c_re, list, &p_re, &t_re, &br_re);
+                                        });
+                                    },
                                 );
+                            } else {
+                                t_bg.show_error(&format!("Could not stop {}.", name_bg));
                             }
-                            Err(err) => show_toast(&t_bg, &err, true),
                         },
                     );
                 },
@@ -251,7 +431,11 @@ fn render_process_rows(
     }
 }
 
-pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(
+    parent: &ApplicationWindow,
+    guide: &QuickGuide,
+    toast: &FloatingToast,
+) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -263,63 +447,34 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
     body.append(&make_page_header(
         "Privacy & Backup",
-        "Protect sensitive apps during screen sharing, monitor background memory, and back up your profile.",
+        "Hide private apps during screen sharing, monitor running memory, and back up settings.",
     ));
 
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
-
     let initial_niri = state::load_niri_prefs();
+    let selected_ids: Rc<RefCell<Vec<String>>> =
+        Rc::new(RefCell::new(initial_niri.sensitive_app_ids.clone()));
+    let installed_id_set: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+    let niri_guard = Rc::new(Cell::new(false));
 
-    // ── Card 1: Niri Screencast Privacy Shield ───────────────────────────────
+    // ── Card 1: Screencast Privacy Shield ────────────────────────────────────
     let shield_card = make_section_card(
         "Screencast Privacy Shield",
-        Some("Updates ~/.config/niri/gulf-user.kdl while keeping layout and touchpad rules intact."),
+        Some("Hide sensitive windows and notifications whenever you share your screen."),
     );
 
-    let niri_guard = std::rc::Rc::new(std::cell::Cell::new(false));
     let hide_sw = Switch::new();
     hide_sw.set_active(initial_niri.hide_sensitive_apps_screencast);
-
-    let app_ids_entry = Entry::new();
-    app_ids_entry.add_css_class("field-entry");
-    app_ids_entry.set_hexpand(true);
-    app_ids_entry.set_placeholder_text(Some("1password, bitwarden, org.telegram.desktop"));
-    app_ids_entry.set_text(&initial_niri.sensitive_app_ids.join(", "));
-
-    let apply_ids_btn = Button::with_label("Apply");
-    apply_ids_btn.add_css_class("action-btn");
-
     let red_sw = Switch::new();
     red_sw.set_active(initial_niri.red_border_on_share);
 
     {
-        let entry_c = app_ids_entry.clone();
         let red_c = red_sw.clone();
+        let ids_c = selected_ids.clone();
         let t_c = toast.clone();
         let g_c = niri_guard.clone();
         hide_sw.connect_state_set(move |_, active| {
-            if g_c.get() {
-                return glib::Propagation::Proceed;
-            }
-            let mut merged = state::load_niri_prefs();
-            merged.hide_sensitive_apps_screencast = active;
-            merged.sensitive_app_ids = parse_app_ids(&entry_c.text());
-            merged.red_border_on_share = red_c.is_active();
-            match niri_kdl::save_and_write_niri_prefs(&merged) {
-                Ok(()) => show_toast(
-                    &t_c,
-                    if active {
-                        "Screencast privacy shield enabled."
-                    } else {
-                        "Screencast privacy shield disabled."
-                    },
-                    false,
-                ),
-                Err(err) => show_toast(&t_c, &err, true),
+            if !g_c.get() {
+                save_privacy_prefs(active, red_c.is_active(), ids_c.borrow().clone(), &t_c);
             }
             glib::Propagation::Proceed
         });
@@ -327,45 +482,12 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
     {
         let hide_c = hide_sw.clone();
-        let entry_c = app_ids_entry.clone();
-        let red_c = red_sw.clone();
-        let t_c = toast.clone();
-        apply_ids_btn.connect_clicked(move |_| {
-            let mut merged = state::load_niri_prefs();
-            merged.hide_sensitive_apps_screencast = hide_c.is_active();
-            merged.sensitive_app_ids = parse_app_ids(&entry_c.text());
-            merged.red_border_on_share = red_c.is_active();
-            match niri_kdl::save_and_write_niri_prefs(&merged) {
-                Ok(()) => show_toast(&t_c, "Saved protected app IDs to gulf-user.kdl.", false),
-                Err(err) => show_toast(&t_c, &err, true),
-            }
-        });
-    }
-
-    {
-        let hide_c = hide_sw.clone();
-        let entry_c = app_ids_entry.clone();
+        let ids_c = selected_ids.clone();
         let t_c = toast.clone();
         let g_c = niri_guard.clone();
         red_sw.connect_state_set(move |_, active| {
-            if g_c.get() {
-                return glib::Propagation::Proceed;
-            }
-            let mut merged = state::load_niri_prefs();
-            merged.hide_sensitive_apps_screencast = hide_c.is_active();
-            merged.sensitive_app_ids = parse_app_ids(&entry_c.text());
-            merged.red_border_on_share = active;
-            match niri_kdl::save_and_write_niri_prefs(&merged) {
-                Ok(()) => show_toast(
-                    &t_c,
-                    if active {
-                        "Red border on shared windows enabled."
-                    } else {
-                        "Red border on shared windows disabled."
-                    },
-                    false,
-                ),
-                Err(err) => show_toast(&t_c, &err, true),
+            if !g_c.get() {
+                save_privacy_prefs(hide_c.is_active(), active, ids_c.borrow().clone(), &t_c);
             }
             glib::Propagation::Proceed
         });
@@ -374,43 +496,214 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     shield_card.append(
         SettingRow::new(
             guide,
-            "Hide Sensitive Apps During Screen Share",
-            "Black out password managers, chat apps, and notification popups from screencasts.",
-            "Adds Niri `block-out-from \"screencast\"` window-rule and notification layer-rule entries.",
+            "Hide Selected Apps During Screen Share",
+            "Automatically black out chosen apps and notification popups.",
+            "Protects private chats and passwords from appearing in meetings or recordings.",
             None,
             &hide_sw,
         )
         .widget(),
     );
-
-    let ids_row = GtkBox::new(Orientation::Horizontal, 8);
-    ids_row.set_margin_start(8);
-    ids_row.set_margin_end(8);
-    ids_row.append(&app_ids_entry);
-    ids_row.append(&apply_ids_btn);
-    let ids_lbl = Label::new(Some("Protected app IDs (comma-separated):"));
-    ids_lbl.add_css_class("field-label");
-    ids_lbl.set_halign(Align::Start);
-    ids_lbl.set_xalign(0.0);
-    ids_lbl.set_margin_start(8);
-    shield_card.append(&ids_lbl);
-    shield_card.append(&ids_row);
     shield_card.append(&make_divider());
-
     shield_card.append(
         SettingRow::new(
             guide,
             "Red Border on Shared Window",
             "Highlight any actively shared window with a bright red frame.",
-            "Makes it unmistakably clear which window is visible to meeting attendees.",
+            "",
             None,
             &red_sw,
         )
         .widget(),
     );
+    shield_card.append(&make_divider());
+
+    // Searchable Visual Installed Apps Picker
+    let app_search = Entry::new();
+    app_search.add_css_class("field-entry");
+    app_search.set_placeholder_text(Some("Filter installed apps…"));
+    app_search.set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
+    shield_card.append(&app_search);
+
+    let apps_scroll = ScrolledWindow::new();
+    apps_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    apps_scroll.set_min_content_height(150);
+    apps_scroll.set_max_content_height(240);
+    apps_scroll.set_kinetic_scrolling(true);
+
+    let apps_flow = FlowBox::new();
+    apps_flow.set_selection_mode(SelectionMode::None);
+    apps_flow.set_homogeneous(true);
+    apps_flow.set_row_spacing(8);
+    apps_flow.set_column_spacing(8);
+    apps_flow.set_min_children_per_line(1);
+    apps_flow.set_max_children_per_line(2);
+
+    let apps_loading = Label::new(Some("Loading installed apps…"));
+    apps_loading.add_css_class("muted-label");
+    apps_loading.set_halign(Align::Start);
+    shield_card.append(&apps_loading);
+
+    apps_scroll.set_child(Some(&apps_flow));
+    shield_card.append(&apps_scroll);
+
+    // Collapsible Advanced expander for custom App IDs
+    let (adv_exp, adv_body) = make_advanced_expander("Advanced");
+    let custom_row = GtkBox::new(Orientation::Horizontal, 8);
+    let custom_entry = Entry::new();
+    custom_entry.add_css_class("field-entry");
+    custom_entry.set_hexpand(true);
+    custom_entry.set_placeholder_text(Some("Custom app identifier"));
+    let add_custom_btn = Button::with_label("Add");
+    add_custom_btn.add_css_class("action-btn");
+    custom_row.append(&custom_entry);
+    custom_row.append(&add_custom_btn);
+
+    let custom_chips = FlowBox::new();
+    custom_chips.set_selection_mode(SelectionMode::None);
+    custom_chips.set_row_spacing(6);
+    custom_chips.set_column_spacing(6);
+    adv_body.append(&custom_row);
+    adv_body.append(&custom_chips);
+    shield_card.append(&adv_exp);
+
     body.append(&shield_card);
 
-    // ── Card 2: Background Apps Monitor ──────────────────────────────────────
+    let app_tile_refs: Rc<RefCell<Vec<(String, String, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let flow_c = apps_flow.clone();
+        let loading_c = apps_loading.clone();
+        let sel_c = selected_ids.clone();
+        let inst_c = installed_id_set.clone();
+        let tile_refs_c = app_tile_refs.clone();
+        let chips_c = custom_chips.clone();
+        let h_c = hide_sw.clone();
+        let r_c = red_sw.clone();
+        let t_c = toast.clone();
+
+        state::spawn_bg(scan_installed_apps, move |apps| {
+            loading_c.set_visible(false);
+            let theme = gdk::Display::default().map(|d| IconTheme::for_display(&d));
+
+            for app in apps {
+                inst_c
+                    .borrow_mut()
+                    .insert(app.app_id.to_ascii_lowercase());
+
+                let btn = Button::new();
+                btn.add_css_class("app-shield-tile");
+                btn.set_hexpand(true);
+
+                let row = GtkBox::new(Orientation::Horizontal, 10);
+                row.set_valign(Align::Center);
+
+                let icon_name = app
+                    .icon_name
+                    .as_deref()
+                    .filter(|n| {
+                        theme
+                            .as_ref()
+                            .map(|th| th.has_icon(n))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or("application-x-executable");
+                let icon = Image::from_icon_name(icon_name);
+                icon.set_pixel_size(24);
+
+                let name_lbl = Label::new(Some(&app.name));
+                name_lbl.add_css_class("setting-title");
+                name_lbl.set_halign(Align::Start);
+                name_lbl.set_xalign(0.0);
+                name_lbl.set_hexpand(true);
+                name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                let badge = Label::new(Some("Hidden"));
+                badge.add_css_class("shield-tag");
+                let is_on = is_id_protected(&sel_c.borrow(), &app.app_id);
+                set_css_flag(&btn, "selected", is_on);
+                badge.set_visible(is_on);
+
+                row.append(&icon);
+                row.append(&name_lbl);
+                row.append(&badge);
+                btn.set_child(Some(&row));
+
+                let app_id = app.app_id.clone();
+                let sel_click = sel_c.clone();
+                let h_click = h_c.clone();
+                let r_click = r_c.clone();
+                let t_click = t_c.clone();
+                let badge_click = badge.clone();
+                btn.connect_clicked(move |b| {
+                    let (enabled, next_ids) = {
+                        let mut list = sel_click.borrow_mut();
+                        if is_id_protected(&list, &app_id) {
+                            list.retain(|x| !x.eq_ignore_ascii_case(&app_id));
+                            (false, list.clone())
+                        } else {
+                            list.push(app_id.clone());
+                            (true, list.clone())
+                        }
+                    };
+                    set_css_flag(b, "selected", enabled);
+                    badge_click.set_visible(enabled);
+                    save_privacy_prefs(h_click.is_active(), r_click.is_active(), next_ids, &t_click);
+                });
+
+                flow_c.insert(&btn, -1);
+                tile_refs_c
+                    .borrow_mut()
+                    .push((app.app_id, app.name.to_lowercase(), btn));
+            }
+
+            render_custom_chips(&chips_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
+        });
+    }
+
+    {
+        let refs_c = app_tile_refs.clone();
+        app_search.connect_changed(move |entry| {
+            let q = entry.text().trim().to_lowercase();
+            for (app_id, name_low, btn) in refs_c.borrow().iter() {
+                let show = q.is_empty()
+                    || name_low.contains(&q)
+                    || app_id.to_ascii_lowercase().contains(&q);
+                if let Some(parent_child) = btn.parent() {
+                    parent_child.set_visible(show);
+                }
+            }
+        });
+    }
+
+    {
+        let entry_c = custom_entry.clone();
+        let sel_c = selected_ids.clone();
+        let inst_c = installed_id_set.clone();
+        let chips_c = custom_chips.clone();
+        let h_c = hide_sw.clone();
+        let r_c = red_sw.clone();
+        let t_c = toast.clone();
+        add_custom_btn.connect_clicked(move |_| {
+            let val = entry_c.text().trim().to_string();
+            if val.is_empty() {
+                return;
+            }
+            entry_c.set_text("");
+            let next_ids = {
+                let mut list = sel_c.borrow_mut();
+                if !is_id_protected(&list, &val) {
+                    list.push(val);
+                }
+                list.clone()
+            };
+            save_privacy_prefs(h_c.is_active(), r_c.is_active(), next_ids, &t_c);
+            render_custom_chips(&chips_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
+        });
+    }
+
+    // ── Card 2: Background Apps Monitor (FIXED — no dropped Weak Rc) ─────────
     let mon_card = make_section_card("", None);
     let mon_hdr = GtkBox::new(Orientation::Horizontal, 10);
     let mon_titles = GtkBox::new(Orientation::Vertical, 2);
@@ -420,7 +713,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     mon_t.set_halign(Align::Start);
     mon_t.set_xalign(0.0);
     let mon_s = Label::new(Some(
-        "Top user apps consuming RAM (core OS services are hidden for safety).",
+        "Top user apps using memory. Essential system services stay protected.",
     ));
     mon_s.add_css_class("section-subtitle");
     mon_s.set_halign(Align::Start);
@@ -444,42 +737,33 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     mon_card.append(&proc_list);
     body.append(&mon_card);
 
-    let refresh_slot: Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>> =
-        Rc::new(std::cell::RefCell::new(None));
-    let refresh_fn: Rc<dyn Fn()> = {
+    let trigger_proc_scan = {
         let list_c = proc_list.clone();
         let parent_c = parent.clone();
         let toast_c = toast.clone();
         let btn_c = mon_refresh_btn.clone();
-        let weak_slot = Rc::downgrade(&refresh_slot);
         Rc::new(move || {
             btn_c.set_sensitive(false);
             let l_done = list_c.clone();
             let p_done = parent_c.clone();
             let t_done = toast_c.clone();
             let b_done = btn_c.clone();
-            let w_done = weak_slot.clone();
             state::spawn_bg(scan_background_processes, move |procs| {
                 b_done.set_sensitive(true);
-                if let Some(strong) = w_done.upgrade() {
-                    if let Some(cb) = strong.borrow().as_ref() {
-                        render_process_rows(&l_done, procs, &p_done, &t_done, cb);
-                    }
-                }
+                render_process_rows(&l_done, procs, &p_done, &t_done, &b_done);
             });
         })
     };
-    *refresh_slot.borrow_mut() = Some(refresh_fn.clone());
-    refresh_fn();
+    trigger_proc_scan();
     {
-        let r_c = refresh_fn.clone();
-        mon_refresh_btn.connect_clicked(move |_| r_c());
+        let t_scan = trigger_proc_scan.clone();
+        mon_refresh_btn.connect_clicked(move |_| t_scan());
     }
 
     // ── Card 3: Gulf Profile Backup ──────────────────────────────────────────
     let backup_card = make_section_card(
         "Gulf Profile Backup",
-        Some("Portable JSON backup of Companion, Entry Modes, Pinned Clipboard, Appearance, and Niri settings. API keys (ai.json) are always excluded for security."),
+        Some("Save or restore your companion, modes, appearance, and layout. API keys are always excluded for security."),
     );
 
     let backup_btns = GtkBox::new(Orientation::Horizontal, 10);
@@ -487,19 +771,12 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
     let export_btn = Button::with_label("Export Profile");
     export_btn.add_css_class("primary-btn");
-
     let import_btn = Button::with_label("Import Profile…");
     import_btn.add_css_class("action-btn");
 
     backup_btns.append(&export_btn);
     backup_btns.append(&import_btn);
     backup_card.append(&backup_btns);
-
-    let backup_note = Label::new(Some("Default export location: ~/Gulf-OS-Profile-Backup.json"));
-    backup_note.add_css_class("setting-subtitle");
-    backup_note.set_halign(Align::Start);
-    backup_note.set_xalign(0.0);
-    backup_card.append(&backup_note);
     body.append(&backup_card);
 
     {
@@ -512,12 +789,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             state::spawn_bg(state::export_profile_backup, move |res| {
                 b_done.set_sensitive(true);
                 match res {
-                    Ok(path) => show_toast(
-                        &t_done,
-                        &format!("Exported profile to {} (API keys excluded).", path.display()),
-                        false,
-                    ),
-                    Err(err) => show_toast(&t_done, &err, true),
+                    Ok(_) => t_done.show("Profile backup saved to your home folder"),
+                    Err(err) => t_done.show_error(&err),
                 }
             });
         });
@@ -527,12 +800,15 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         let parent_c = parent.clone();
         let t_c = toast.clone();
         let hide_c = hide_sw.clone();
-        let ids_c = app_ids_entry.clone();
         let red_c = red_sw.clone();
+        let sel_c = selected_ids.clone();
+        let inst_c = installed_id_set.clone();
+        let chips_c = custom_chips.clone();
+        let refs_c = app_tile_refs.clone();
         let g_c = niri_guard.clone();
         import_btn.connect_clicked(move |_| {
             let filter = FileFilter::new();
-            filter.set_name(Some("JSON Backup Files"));
+            filter.set_name(Some("Gulf OS Backup"));
             filter.add_pattern("*.json");
             let filters = gio::ListStore::new::<FileFilter>();
             filters.append(&filter);
@@ -547,8 +823,11 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
             let t_ok = t_c.clone();
             let h_ok = hide_c.clone();
-            let i_ok = ids_c.clone();
             let r_ok = red_c.clone();
+            let s_ok = sel_c.clone();
+            let i_ok = inst_c.clone();
+            let c_ok = chips_c.clone();
+            let ref_ok = refs_c.clone();
             let g_ok = g_c.clone();
             dialog.open(Some(&parent_c), gio::Cancellable::NONE, move |res| {
                 let Ok(file) = res else {
@@ -559,8 +838,11 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                 };
                 let t_done = t_ok.clone();
                 let h_done = h_ok.clone();
-                let i_done = i_ok.clone();
                 let r_done = r_ok.clone();
+                let s_done = s_ok.clone();
+                let i_done = i_ok.clone();
+                let c_done = c_ok.clone();
+                let ref_done = ref_ok.clone();
                 let g_done = g_ok.clone();
                 state::spawn_bg(
                     move || state::import_profile_backup(&path),
@@ -572,18 +854,19 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                             if let Some(niri_cfg) = restored_niri {
                                 let _ = niri_kdl::write_user_kdl_only(&niri_cfg);
                                 g_done.set(true);
-                                i_done.set_text(&niri_cfg.sensitive_app_ids.join(", "));
+                                *s_done.borrow_mut() = niri_cfg.sensitive_app_ids.clone();
                                 h_done.set_active(niri_cfg.hide_sensitive_apps_screencast);
                                 r_done.set_active(niri_cfg.red_border_on_share);
+                                for (aid, _, btn) in ref_done.borrow().iter() {
+                                    let on = is_id_protected(&niri_cfg.sensitive_app_ids, aid);
+                                    set_css_flag(btn, "selected", on);
+                                }
+                                render_custom_chips(&c_done, &s_done, &i_done, &h_done, &r_done, &t_done);
                                 g_done.set(false);
                             }
-                            show_toast(
-                                &t_done,
-                                &format!("Imported {} profile section(s) successfully.", count),
-                                false,
-                            );
+                            t_done.show(&format!("Imported {} settings section(s)", count));
                         }
-                        Err(err) => show_toast(&t_done, &err, true),
+                        Err(err) => t_done.show_error(&err),
                     },
                 );
             });

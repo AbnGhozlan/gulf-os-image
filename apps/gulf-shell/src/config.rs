@@ -58,6 +58,9 @@ fn default_ollama_url() -> String {
 fn default_ollama_model() -> String {
     "qwen2.5:3b".to_string()
 }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiConfig {
@@ -75,6 +78,10 @@ pub struct AiConfig {
     pub ollama_url: String,
     #[serde(default = "default_ollama_model")]
     pub ollama_model: String,
+    #[serde(default = "default_true")]
+    pub smart_clipboard_bubbles: bool,
+    #[serde(default = "default_true")]
+    pub ai_follow_along: bool,
 }
 
 impl Default for AiConfig {
@@ -87,6 +94,8 @@ impl Default for AiConfig {
             groq_model: default_groq_model(),
             ollama_url: default_ollama_url(),
             ollama_model: default_ollama_model(),
+            smart_clipboard_bubbles: true,
+            ai_follow_along: true,
         }
     }
 }
@@ -346,4 +355,128 @@ pub fn save_companion_config(cfg: &CompanionConfig) {
 
 pub fn companion_config_mtime() -> Option<SystemTime> {
     fs::metadata(companion_config_path()).ok()?.modified().ok()
+}
+
+pub fn ai_config_mtime() -> Option<SystemTime> {
+    fs::metadata(ai_config_path()).ok()?.modified().ok()
+}
+
+// ── Live Appearance Config (`~/.config/gulf-os/appearance.json`) ─────────────
+
+fn default_glass_style() -> String {
+    "clear".to_string()
+}
+fn default_theme_mode() -> String {
+    "light".to_string()
+}
+fn default_accent_color() -> String {
+    "teal".to_string()
+}
+fn default_dock_size() -> String {
+    "normal".to_string()
+}
+fn default_clock_font() -> String {
+    "Montserrat".to_string()
+}
+
+pub fn normalize_accent(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blue" | "ocean-blue" => "blue",
+        "gold" | "sand-gold" => "gold",
+        "graphite" | "slate" => "graphite",
+        _ => "teal",
+    }
+}
+
+pub fn normalize_theme_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "midnight" | "dark" => "midnight",
+        "auto" => "auto",
+        _ => "light",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_glass_style")]
+    pub glass_style: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub wallpaper_path: Option<String>,
+    #[serde(default = "default_dock_size")]
+    pub dock_size: String,
+    #[serde(default = "default_true")]
+    pub show_widget_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_weather: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_widget_tasks: bool,
+    #[serde(default = "default_true")]
+    pub clock_24h: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_clock_font", alias = "login_clock_font")]
+    pub clock_font: String,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            glass_style: default_glass_style(),
+            theme_mode: default_theme_mode(),
+            accent_color: default_accent_color(),
+            wallpaper_path: None,
+            dock_size: default_dock_size(),
+            show_widget_clock: true,
+            show_widget_weather: true,
+            show_widget_stats: true,
+            show_widget_tasks: true,
+            clock_24h: true,
+            reduced_motion: false,
+            clock_font: default_clock_font(),
+        }
+    }
+}
+
+pub fn appearance_config_path() -> PathBuf {
+    config_dir().join("appearance.json")
+}
+
+pub fn load_appearance_config() -> AppearanceConfig {
+    let path = appearance_config_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppearanceConfig>(&raw) {
+            cfg.theme_mode = normalize_theme_mode(&cfg.theme_mode).to_string();
+            cfg.accent_color = normalize_accent(&cfg.accent_color).to_string();
+            cfg.glass_style = if cfg.glass_style.eq_ignore_ascii_case("tinted") {
+                "tinted".to_string()
+            } else {
+                "clear".to_string()
+            };
+            cfg.dock_size = match cfg.dock_size.trim().to_ascii_lowercase().as_str() {
+                "compact" => "compact".to_string(),
+                "large" => "large".to_string(),
+                _ => "normal".to_string(),
+            };
+            if cfg
+                .wallpaper_path
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(false)
+            {
+                cfg.wallpaper_path = None;
+            }
+            return cfg;
+        }
+    }
+    AppearanceConfig::default()
+}
+
+pub fn appearance_config_mtime() -> Option<SystemTime> {
+    fs::metadata(appearance_config_path()).ok()?.modified().ok()
 }

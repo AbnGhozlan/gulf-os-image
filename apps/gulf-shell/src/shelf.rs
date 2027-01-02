@@ -1,4 +1,5 @@
 use crate::companion::{self, CompanionState};
+use crate::config::AppearanceConfig;
 use crate::desktop_entries::{build_icon_image, find_entry_for_app_id, DesktopEntry};
 use crate::ipc::OverlayKind;
 use crate::niri::{self, KeyboardLayouts, NiriSnapshot, NiriWindow};
@@ -11,7 +12,7 @@ use gtk::{
 };
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
@@ -46,6 +47,7 @@ const PINNED_APPS: &[PinnedApp] = &[
 
 #[derive(Clone)]
 pub struct BottomShelf {
+    window: ApplicationWindow,
     shortcuts_btn: Button,
     ai_btn: Button,
     launcher_btn: Button,
@@ -60,6 +62,8 @@ pub struct BottomShelf {
     clock_label: Label,
     desktop_entries: Rc<RefCell<Vec<DesktopEntry>>>,
     last_windows: Rc<RefCell<Vec<NiriWindow>>>,
+    clock_24h: Rc<Cell<bool>>,
+    dock_icon_size: Rc<Cell<i32>>,
 }
 
 impl BottomShelf {
@@ -309,6 +313,7 @@ impl BottomShelf {
         window.present();
 
         let shelf = Self {
+            window,
             shortcuts_btn,
             ai_btn,
             launcher_btn,
@@ -323,6 +328,8 @@ impl BottomShelf {
             clock_label,
             desktop_entries,
             last_windows: Rc::new(RefCell::new(Vec::new())),
+            clock_24h: Rc::new(Cell::new(true)),
+            dock_icon_size: Rc::new(Cell::new(24)),
         };
 
         // Language click switches Niri layout, updates badge, and triggers companion speech bubble
@@ -460,9 +467,31 @@ impl BottomShelf {
         set_css_flag(&self.lang_btn, "lang-ar", code == "AR");
     }
 
+    pub fn apply_appearance(&self, cfg: &AppearanceConfig) {
+        self.clock_24h.set(cfg.clock_24h);
+        self.refresh_clock();
+
+        let (icon_px, zone) = match cfg.dock_size.as_str() {
+            "compact" => (20, 46),
+            "large" => (30, 62),
+            _ => (24, 52),
+        };
+        self.window.set_exclusive_zone(zone);
+        if self.dock_icon_size.get() != icon_px {
+            self.dock_icon_size.set(icon_px);
+            let wins = self.last_windows.borrow().clone();
+            self.rebuild_dock(&wins);
+        }
+    }
+
     fn refresh_clock(&self) {
         if let Ok(now) = glib::DateTime::now_local() {
-            if let Ok(t) = now.format("%H:%M") {
+            let fmt = if self.clock_24h.get() {
+                "%H:%M"
+            } else {
+                "%-I:%M %p"
+            };
+            if let Ok(t) = now.format(fmt) {
                 self.clock_label.set_text(&t);
             }
             if let Ok(date_tip) = now.format("%A, %d %B %Y") {
@@ -511,6 +540,7 @@ impl BottomShelf {
 
         let mut matched_window_ids: Vec<u64> = Vec::new();
         let entries = self.desktop_entries.borrow();
+        let icon_px = self.dock_icon_size.get();
 
         // 1. Pinned apps (Brave, Terminal) with live running/focus dot & focus-on-click
         for pinned in PINNED_APPS {
@@ -532,7 +562,7 @@ impl BottomShelf {
                 .map(|w| w.id);
 
             let icon_name = pick_available_icon(pinned.icon_candidates);
-            let icon = build_icon_image(Some(icon_name), 24);
+            let icon = build_icon_image(Some(icon_name), icon_px);
 
             let btn = make_dock_button(icon, is_running, is_focused);
             let tip = if let Some(w) = matching_wins.first() {
@@ -586,7 +616,7 @@ impl BottomShelf {
                     } else {
                         None
                     });
-            let icon = build_icon_image(icon_opt, 24);
+            let icon = build_icon_image(icon_opt, icon_px);
 
             let btn = make_dock_button(icon, true, win.is_focused);
             let tooltip = win

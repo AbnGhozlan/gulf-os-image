@@ -1,8 +1,7 @@
 use crate::state;
 use crate::widgets::{
-    make_page_scroll,
-    make_divider, make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide,
-    SettingRow,
+    make_divider, make_page_header, make_page_scroll, make_section_card, FloatingToast,
+    HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -144,7 +143,7 @@ fn query_active_network() -> ActiveNetworkInfo {
 fn query_wifi_qr() -> Result<WifiQrData, String> {
     let active = query_active_network();
     if !active.nmcli_available {
-        return Err("NetworkManager (nmcli) is not available in this environment.".to_string());
+        return Err("Network services are unavailable in this environment.".to_string());
     }
     if active.kind != "wifi" || active.connection_name.is_empty() {
         return Err(
@@ -222,7 +221,7 @@ fn scan_wifi_networks() -> Result<Vec<WifiNetwork>, String> {
             "yes",
         ])
         .output()
-        .map_err(|e| format!("nmcli scan unavailable: {}", e))?;
+        .map_err(|_| "Wi-Fi scanning is unavailable.".to_string())?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -272,8 +271,7 @@ fn query_bluetooth_info() -> BluetoothInfo {
         return BluetoothInfo {
             available: false,
             powered: false,
-            note: "bluetoothctl not installed (or running inside a VM without Bluetooth)."
-                .to_string(),
+            note: "Bluetooth is unavailable on this device.".to_string(),
         };
     };
 
@@ -453,7 +451,7 @@ fn show_qr_popup(parent: &ApplicationWindow, data: &WifiQrData) {
 fn show_connect_dialog<F>(
     parent: &ApplicationWindow,
     net: &WifiNetwork,
-    toast: &Label,
+    toast: &FloatingToast,
     on_success: F,
 ) where
     F: Fn() + 'static,
@@ -536,19 +534,19 @@ fn show_connect_dialog<F>(
                             msg
                         })
                     }
-                    Err(e) => Err(format!("nmcli error: {}", e)),
+                    Err(_) => Err("Could not connect to network.".to_string()),
                 }
             },
             move |res| match res {
                 Ok(()) => {
                     win_done.close();
-                    show_toast(&toast_done, "Connected successfully.", false);
+                    toast_done.show("Connected to Wi-Fi");
                     cb_done();
                 }
                 Err(err) => {
                     btn_done.set_sensitive(true);
                     btn_done.set_label("Connect");
-                    show_toast(&toast_done, &err, true);
+                    toast_done.show_error(&err);
                 }
             },
         );
@@ -568,7 +566,11 @@ fn show_connect_dialog<F>(
     win.present();
 }
 
-pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(
+    parent: &ApplicationWindow,
+    guide: &QuickGuide,
+    toast: &FloatingToast,
+) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -583,12 +585,6 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         "Manage Wi-Fi connections, share your network with a QR code, and toggle Bluetooth.",
     ));
 
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
-
     // ── Active Network Summary Card + Show Wi-Fi QR ──────────────────────────
     let summary_card = GtkBox::new(Orientation::Horizontal, 14);
     summary_card.add_css_class("net-summary-card");
@@ -602,7 +598,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     active_title.set_halign(Align::Start);
     active_title.set_xalign(0.0);
 
-    let active_sub = Label::new(Some("Querying NetworkManager (nmcli)"));
+    let active_sub = Label::new(Some("Checking network status…"));
     active_sub.add_css_class("setting-subtitle");
     active_sub.set_halign(Align::Start);
     active_sub.set_xalign(0.0);
@@ -675,7 +671,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     // ── Bluetooth Card ───────────────────────────────────────────────────────
     let bt_card = make_section_card(
         "Bluetooth",
-        Some("Control Bluetooth radio power via bluetoothctl (falls back gracefully in VMs)."),
+        Some("Control Bluetooth radio power for wireless accessories."),
     );
 
     let bt_guard = Rc::new(Cell::new(false));
@@ -713,8 +709,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             let g_c = w_guard.clone();
             state::spawn_bg(query_active_network, move |info| {
                 if !info.nmcli_available {
-                    t_c.set_text("NetworkManager unavailable");
-                    s_c.set_text("nmcli was not found in this environment.");
+                    t_c.set_text("Network unavailable");
+                    s_c.set_text("Network services were not found in this environment.");
                     sw_c.set_sensitive(false);
                     return;
                 }
@@ -789,7 +785,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                 btn_done.set_label("Show Wi-Fi QR");
                 match res {
                     Ok(data) => show_qr_popup(&p_done, &data),
-                    Err(err) => show_toast(&t_done, &err, true),
+                    Err(err) => t_done.show_error(&err),
                 }
             });
         });
@@ -822,22 +818,13 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                         g_done.set(true);
                         sw_done.set_state(active);
                         g_done.set(false);
-                        show_toast(
-                            &t_done,
-                            if active {
-                                "Wi-Fi turned on."
-                            } else {
-                                "Wi-Fi turned off."
-                            },
-                            false,
-                        );
                         r_done();
                     } else {
                         g_done.set(true);
                         sw_done.set_active(!active);
                         sw_done.set_state(!active);
                         g_done.set(false);
-                        show_toast(&t_done, "Could not toggle Wi-Fi radio.", true);
+                        t_done.show_error("Could not toggle Wi-Fi radio.");
                     }
                 },
             );
@@ -998,21 +985,12 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                         } else {
                             "Bluetooth radio is turned off to save power."
                         });
-                        show_toast(
-                            &t_done,
-                            if active {
-                                "Bluetooth enabled."
-                            } else {
-                                "Bluetooth disabled."
-                            },
-                            false,
-                        );
                     } else {
                         g_done.set(true);
                         sw_done.set_active(!active);
                         sw_done.set_state(!active);
                         g_done.set(false);
-                        show_toast(&t_done, "Could not toggle Bluetooth adapter.", true);
+                        t_done.show_error("Could not toggle Bluetooth adapter.");
                     }
                 },
             );

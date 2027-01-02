@@ -1,12 +1,13 @@
 use crate::state;
 use crate::widgets::{
-    make_divider, make_page_header, make_page_scroll, make_section_card, pass_scroll_to_parent,
-    set_css_flag, show_toast, QuickGuide, SettingRow,
+    make_advanced_expander, make_divider, make_page_header, make_page_scroll, make_section_card,
+    pass_scroll_to_parent, set_css_flag, FloatingToast, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Adjustment, Align, Box as GtkBox, Button, Label, Orientation, Scale, ScrolledWindow, Switch,
+    Adjustment, Align, Box as GtkBox, Button, DropDown, Label, Orientation, Scale, ScrolledWindow,
+    StringList, Switch,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -15,7 +16,18 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-// ── Audio Helpers ────────────────────────────────────────────────────────────
+#[derive(Debug, Clone)]
+struct AudioDevice {
+    id: String,
+    name: String,
+    is_default: bool,
+}
+
+#[derive(Debug, Clone)]
+struct AudioDevicesSnapshot {
+    outputs: Vec<AudioDevice>,
+    inputs: Vec<AudioDevice>,
+}
 
 #[derive(Debug, Clone)]
 struct MasterAudioState {
@@ -71,13 +83,98 @@ struct BatteryLimitState {
 }
 
 fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
-    // Format: "Volume: 0.65" or "Volume: 0.65 [MUTED]"
     let line = raw.lines().next()?.trim();
     let rest = line.strip_prefix("Volume:")?.trim();
     let muted = rest.contains("[MUTED]");
     let num_str = rest.split_whitespace().next()?;
     let val = num_str.parse::<f64>().ok()?;
     Some(((val * 100.0).round().clamp(0.0, 100.0) as u32, muted))
+}
+
+fn query_audio_devices() -> AudioDevicesSnapshot {
+    let mut outputs = Vec::new();
+    let mut inputs = Vec::new();
+    let Ok(out) = Command::new("wpctl").arg("status").output() else {
+        return AudioDevicesSnapshot { outputs, inputs };
+    };
+    if !out.status.success() {
+        return AudioDevicesSnapshot { outputs, inputs };
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut in_audio = false;
+    let mut section = "";
+
+    for line in text.lines() {
+        if line.starts_with("Audio") {
+            in_audio = true;
+            section = "";
+            continue;
+        }
+        if in_audio
+            && !line.is_empty()
+            && line
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic())
+                .unwrap_or(false)
+        {
+            break;
+        }
+        if !in_audio {
+            continue;
+        }
+
+        let trimmed = line
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─'));
+        if trimmed.starts_with("Sinks:") {
+            section = "sinks";
+            continue;
+        } else if trimmed.starts_with("Sources:") {
+            section = "sources";
+            continue;
+        } else if trimmed.starts_with("Filters:")
+            || trimmed.starts_with("Streams:")
+            || trimmed.starts_with("Sink endpoints:")
+            || trimmed.starts_with("Source endpoints:")
+        {
+            section = "";
+            continue;
+        }
+
+        if section.is_empty() {
+            continue;
+        }
+        let is_default = trimmed.starts_with('*');
+        let cleaned = trimmed.trim_start_matches('*').trim();
+        let Some((id_part, rest)) = cleaned.split_once('.') else {
+            continue;
+        };
+        let id = id_part.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let name = rest
+            .split('[')
+            .next()
+            .unwrap_or(rest)
+            .trim()
+            .to_string();
+        if name.is_empty() || name.to_ascii_lowercase().contains(".monitor") {
+            continue;
+        }
+        let dev = AudioDevice {
+            id: id.to_string(),
+            name,
+            is_default,
+        };
+        if section == "sinks" {
+            outputs.push(dev);
+        } else {
+            inputs.push(dev);
+        }
+    }
+
+    AudioDevicesSnapshot { outputs, inputs }
 }
 
 fn query_master_audio() -> MasterAudioState {
@@ -268,8 +365,6 @@ fn query_app_streams() -> Vec<AppStream> {
     query_wpctl_streams()
 }
 
-// ── Display, Brightness & Night Light Helpers ────────────────────────────────
-
 fn query_primary_output() -> Option<DisplayOutputInfo> {
     let out = Command::new("niri").args(["msg", "-j", "outputs"]).output().ok()?;
     if !out.status.success() {
@@ -358,8 +453,6 @@ fn query_night_light() -> NightLightState {
     NightLightState { installed, running }
 }
 
-// ── Power & Battery Helpers ──────────────────────────────────────────────────
-
 fn query_power_profile() -> PowerProfileState {
     let Ok(out) = Command::new("powerprofilesctl").arg("get").output() else {
         return PowerProfileState {
@@ -421,7 +514,7 @@ fn query_battery_limit() -> BatteryLimitState {
     }
 }
 
-fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label) {
+fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &FloatingToast) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -446,7 +539,6 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
         name_lbl.set_xalign(0.0);
         name_lbl.set_hexpand(true);
         name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        name_lbl.set_max_width_chars(24);
 
         let mute_btn = Button::with_label(if stream.muted { "🔇" } else { "🔊" });
         mute_btn.add_css_class("eye-btn");
@@ -454,7 +546,7 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
         let adj = Adjustment::new(stream.volume_pct as f64, 0.0, 100.0, 1.0, 5.0, 0.0);
         let scale = Scale::new(Orientation::Horizontal, Some(&adj));
         scale.set_draw_value(false);
-        scale.set_size_request(140, -1);
+        scale.set_size_request(130, -1);
         pass_scroll_to_parent(&scale);
 
         let pct_lbl = Label::new(Some(&format!("{}%", stream.volume_pct)));
@@ -483,18 +575,11 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
                             .args(["set-mute", &sid, "toggle"])
                             .output(),
                     };
-                    res.map_err(|e| format!("Audio mute failed: {}", e))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                Ok(())
-                            } else {
-                                Err("Could not toggle stream mute.".to_string())
-                            }
-                        })
+                    res.map(|o| o.status.success()).unwrap_or(false)
                 },
-                move |res| {
-                    if let Err(err) = res {
-                        show_toast(&t_done, &err, true);
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not toggle app audio.");
                     }
                 },
             );
@@ -512,7 +597,7 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
             let gen_c = debounce_gen.clone();
             let sid = sid_vol.clone();
             let t_done = t_vol.clone();
-            glib::timeout_add_local_once(Duration::from_millis(80), move || {
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
                 if gen_c.get() != next {
                     return;
                 }
@@ -527,18 +612,11 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
                                 .args(["set-volume", "-l", "1.0", &sid, &arg])
                                 .output(),
                         };
-                        res.map_err(|e| format!("Volume update failed: {}", e))
-                            .and_then(|o| {
-                                if o.status.success() {
-                                    Ok(())
-                                } else {
-                                    Err("Could not update app volume.".to_string())
-                                }
-                            })
+                        res.map(|o| o.status.success()).unwrap_or(false)
                     },
-                    move |res| {
-                        if let Err(err) = res {
-                            show_toast(&t_done, &err, true);
+                    move |ok| {
+                        if !ok {
+                            t_done.show_error("Could not update app volume.");
                         }
                     },
                 );
@@ -553,7 +631,7 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Label
     }
 }
 
-pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -565,20 +643,151 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
 
     body.append(&make_page_header(
         "Sound, Display & Power",
-        "Adjust audio levels, screen scaling, eye comfort, power profile, and battery health.",
+        "Choose speakers and microphones, tune screen brightness, and balance power.",
     ));
 
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
+    // ── Audio Card: Output, Input & Master Volume ────────────────────────────
+    let audio_card = make_section_card(
+        "Audio",
+        Some("Select your active speaker and microphone devices and adjust volume."),
+    );
 
-    // ── Card 1: Audio ────────────────────────────────────────────────────────
-    let audio_card = make_section_card("Audio", Some("Master output volume and mute control."));
+    let out_dd = DropDown::new(Some(StringList::new(&["Detecting…"])), gtk4::Expression::NONE);
+    out_dd.set_sensitive(false);
+    out_dd.set_size_request(230, -1);
+    pass_scroll_to_parent(&out_dd);
+
+    let in_dd = DropDown::new(Some(StringList::new(&["Detecting…"])), gtk4::Expression::NONE);
+    in_dd.set_sensitive(false);
+    in_dd.set_size_request(230, -1);
+    pass_scroll_to_parent(&in_dd);
+
+    audio_card.append(
+        SettingRow::new(
+            guide,
+            "Output Device",
+            "Speakers or headphones used for playback.",
+            "",
+            None,
+            &out_dd,
+        )
+        .widget(),
+    );
+    audio_card.append(&make_divider());
+    audio_card.append(
+        SettingRow::new(
+            guide,
+            "Input Device",
+            "Microphone used for calls and voice apps.",
+            "",
+            None,
+            &in_dd,
+        )
+        .widget(),
+    );
+    audio_card.append(&make_divider());
+
+    let out_guard = Rc::new(Cell::new(true));
+    let in_guard = Rc::new(Cell::new(true));
+    let out_ids: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let in_ids: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let o_dd = out_dd.clone();
+        let i_dd = in_dd.clone();
+        let o_g = out_guard.clone();
+        let i_g = in_guard.clone();
+        let o_ids = out_ids.clone();
+        let i_ids = in_ids.clone();
+
+        state::spawn_bg(query_audio_devices, move |snap| {
+            if !snap.outputs.is_empty() {
+                let names: Vec<&str> = snap.outputs.iter().map(|d| d.name.as_str()).collect();
+                o_dd.set_model(Some(&StringList::new(&names)));
+                let sel = snap.outputs.iter().position(|d| d.is_default).unwrap_or(0);
+                o_dd.set_selected(sel as u32);
+                *o_ids.borrow_mut() = snap.outputs.into_iter().map(|d| d.id).collect();
+                o_dd.set_sensitive(true);
+            } else {
+                o_dd.set_model(Some(&StringList::new(&["No output devices"])));
+            }
+            o_g.set(false);
+
+            if !snap.inputs.is_empty() {
+                let names: Vec<&str> = snap.inputs.iter().map(|d| d.name.as_str()).collect();
+                i_dd.set_model(Some(&StringList::new(&names)));
+                let sel = snap.inputs.iter().position(|d| d.is_default).unwrap_or(0);
+                i_dd.set_selected(sel as u32);
+                *i_ids.borrow_mut() = snap.inputs.into_iter().map(|d| d.id).collect();
+                i_dd.set_sensitive(true);
+            } else {
+                i_dd.set_model(Some(&StringList::new(&["No input devices"])));
+            }
+            i_g.set(false);
+        });
+    }
+
+    {
+        let g_c = out_guard.clone();
+        let ids_c = out_ids.clone();
+        let t_c = toast.clone();
+        out_dd.connect_selected_notify(move |dd| {
+            if g_c.get() {
+                return;
+            }
+            let Some(dev_id) = ids_c.borrow().get(dd.selected() as usize).cloned() else {
+                return;
+            };
+            let t_done = t_c.clone();
+            state::spawn_bg(
+                move || {
+                    Command::new("wpctl")
+                        .args(["set-default", &dev_id])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
+                },
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not switch audio output.");
+                    }
+                },
+            );
+        });
+    }
+
+    {
+        let g_c = in_guard.clone();
+        let ids_c = in_ids.clone();
+        let t_c = toast.clone();
+        in_dd.connect_selected_notify(move |dd| {
+            if g_c.get() {
+                return;
+            }
+            let Some(dev_id) = ids_c.borrow().get(dd.selected() as usize).cloned() else {
+                return;
+            };
+            let t_done = t_c.clone();
+            state::spawn_bg(
+                move || {
+                    Command::new("wpctl")
+                        .args(["set-default", &dev_id])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
+                },
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not switch microphone.");
+                    }
+                },
+            );
+        });
+    }
+
+    // Master Volume
     let master_guard = Rc::new(Cell::new(false));
     let master_muted = Rc::new(Cell::new(false));
-
     let master_ctrl = GtkBox::new(Orientation::Horizontal, 8);
     master_ctrl.set_valign(Align::Center);
     let mute_btn = Button::with_label("🔊");
@@ -587,7 +796,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     let vol_adj = Adjustment::new(50.0, 0.0, 100.0, 1.0, 5.0, 0.0);
     let vol_scale = Scale::new(Orientation::Horizontal, Some(&vol_adj));
     vol_scale.set_draw_value(false);
-    vol_scale.set_size_request(160, -1);
+    vol_scale.set_size_request(150, -1);
     vol_scale.set_sensitive(false);
     pass_scroll_to_parent(&vol_scale);
     let vol_pct_lbl = Label::new(Some("—"));
@@ -607,7 +816,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         SettingRow::new(
             guide,
             "Master Volume",
-            "Controls the default system output via PipeWire / WirePlumber.",
+            "Overall system playback level.",
             "",
             None,
             &master_ctrl,
@@ -657,7 +866,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             vol_gen.set(next);
             let gen_c = vol_gen.clone();
             let t_done = t_c.clone();
-            glib::timeout_add_local_once(Duration::from_millis(80), move || {
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
                 if gen_c.get() != next {
                     return;
                 }
@@ -667,18 +876,12 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                         Command::new("wpctl")
                             .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &arg])
                             .output()
-                            .map_err(|e| format!("wpctl error: {}", e))
-                            .and_then(|o| {
-                                if o.status.success() {
-                                    Ok(())
-                                } else {
-                                    Err("Could not change master volume.".to_string())
-                                }
-                            })
+                            .map(|o| o.status.success())
+                            .unwrap_or(false)
                     },
-                    move |res| {
-                        if let Err(err) = res {
-                            show_toast(&t_done, &err, true);
+                    move |ok| {
+                        if !ok {
+                            t_done.show_error("Could not change master volume.");
                         }
                     },
                 );
@@ -700,25 +903,19 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                     Command::new("wpctl")
                         .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
                         .output()
-                        .map_err(|e| format!("wpctl error: {}", e))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                Ok(())
-                            } else {
-                                Err("Could not toggle mute.".to_string())
-                            }
-                        })
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
                 },
-                move |res| {
-                    if let Err(err) = res {
-                        show_toast(&t_done, &err, true);
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not toggle mute.");
                     }
                 },
             );
         });
     }
 
-    // ── Card 2: Per-App Audio Mixer ──────────────────────────────────────────
+    // ── Per-App Audio Mixer ──────────────────────────────────────────────────
     let mixer_card = make_section_card("", None);
     let mixer_hdr = GtkBox::new(Orientation::Horizontal, 10);
     let mixer_titles = GtkBox::new(Orientation::Vertical, 2);
@@ -770,14 +967,14 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         mixer_refresh_btn.connect_clicked(move |_| r_c());
     }
 
-    // ── Card 3: Display & Eye Comfort ────────────────────────────────────────
+    // ── Display & Power Card ─────────────────────────────────────────────────
     let display_card = make_section_card(
-        "Display & Eye Comfort",
-        Some("Configure display scaling, screen brightness, and warm night colors."),
+        "Display & Power",
+        Some("Adjust display size, screen brightness, and performance mode."),
     );
 
     let output_name_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    let output_info_lbl = Label::new(Some("Detecting display output…"));
+    let output_info_lbl = Label::new(Some("Detecting display…"));
     output_info_lbl.add_css_class("setting-subtitle");
     output_info_lbl.set_halign(Align::Start);
     output_info_lbl.set_xalign(0.0);
@@ -807,23 +1004,13 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                     Command::new("niri")
                         .args(["msg", "output", &out_name, "scale", &scale_arg])
                         .output()
-                        .map_err(|e| format!("niri msg failed: {}", e))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                Ok(())
-                            } else {
-                                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                                Err(if err.is_empty() {
-                                    "Could not apply display scale.".to_string()
-                                } else {
-                                    err
-                                })
-                            }
-                        })
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
                 },
-                move |res| match res {
-                    Ok(()) => show_toast(&t_done, &format!("Display scale set to {}.", label), false),
-                    Err(err) => show_toast(&t_done, &err, true),
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not apply display scale.");
+                    }
                 },
             );
         });
@@ -836,8 +1023,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         SettingRow::new(
             guide,
             "Display Scale",
-            "Quickly resize text and UI elements for your monitor.",
-            "Uses `niri msg output <name> scale <value>` for instant fractional scaling.",
+            "Resize text and interface elements for comfort.",
+            "",
             None,
             &scale_row,
         )
@@ -853,7 +1040,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         state::spawn_bg(query_primary_output, move |res| match res {
             Some(info) => {
                 info_lbl.set_text(&format!(
-                    "Primary output: {} · {} · {:.0}% scale",
+                    "Primary display: {} · {} · {:.0}%",
                     info.name,
                     info.resolution,
                     info.scale * 100.0
@@ -865,12 +1052,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                 }
             }
             None => {
-                info_lbl.set_text("Display output info unavailable outside a Niri session.");
+                info_lbl.set_text("Display scaling is unavailable in this environment.");
             }
         });
     }
 
-    // Brightness slider
     let bright_guard = Rc::new(Cell::new(false));
     let bright_ctrl = GtkBox::new(Orientation::Horizontal, 8);
     bright_ctrl.set_valign(Align::Center);
@@ -886,7 +1072,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     bright_ctrl.append(&bright_scale);
     bright_ctrl.append(&bright_pct_lbl);
 
-    let bright_status_lbl = Label::new(Some("Checking backlight control…"));
+    let bright_status_lbl = Label::new(Some("Checking screen backlight…"));
     bright_status_lbl.add_css_class("setting-subtitle");
     bright_status_lbl.set_halign(Align::Start);
     bright_status_lbl.set_xalign(0.0);
@@ -895,7 +1081,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         SettingRow::new(
             guide,
             "Screen Brightness",
-            "Adjust built-in panel backlight using brightnessctl.",
+            "Adjust built-in display brightness.",
             "",
             None,
             &bright_ctrl,
@@ -919,7 +1105,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                 st_c.set_visible(false);
                 g_c.set(false);
             } else {
-                st_c.set_text("Unavailable on virtual machine or external monitor.");
+                st_c.set_text("Unavailable on this display or virtual machine.");
                 st_c.set_visible(true);
             }
         });
@@ -940,7 +1126,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             b_gen.set(next);
             let gen_c = b_gen.clone();
             let t_done = t_c.clone();
-            glib::timeout_add_local_once(Duration::from_millis(80), move || {
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
                 if gen_c.get() != next {
                     return;
                 }
@@ -950,18 +1136,12 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                         Command::new("brightnessctl")
                             .args(["set", &arg])
                             .output()
-                            .map_err(|e| format!("brightnessctl error: {}", e))
-                            .and_then(|o| {
-                                if o.status.success() {
-                                    Ok(())
-                                } else {
-                                    Err("Could not change screen brightness.".to_string())
-                                }
-                            })
+                            .map(|o| o.status.success())
+                            .unwrap_or(false)
                     },
-                    move |res| {
-                        if let Err(err) = res {
-                            show_toast(&t_done, &err, true);
+                    move |ok| {
+                        if !ok {
+                            t_done.show_error("Could not change screen brightness.");
                         }
                     },
                 );
@@ -969,28 +1149,105 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         });
     }
 
-    // Night Light toggle
+    // Power Profiles
+    let prof_row = GtkBox::new(Orientation::Horizontal, 6);
+    prof_row.set_valign(Align::Center);
+    let prof_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let prof_status_lbl = Label::new(Some("Checking power profiles…"));
+    prof_status_lbl.add_css_class("setting-subtitle");
+    prof_status_lbl.set_halign(Align::Start);
+    prof_status_lbl.set_xalign(0.0);
+
+    for &(id, label) in &[
+        ("power-saver", "Saver"),
+        ("balanced", "Balanced"),
+        ("performance", "Performance"),
+    ] {
+        let btn = Button::with_label(label);
+        btn.add_css_class("pill-btn");
+        btn.set_sensitive(false);
+
+        let btns_c = prof_btns.clone();
+        let t_c = toast.clone();
+        btn.connect_clicked(move |_| {
+            for &(bid, ref b) in btns_c.borrow().iter() {
+                set_css_flag(b, "selected", bid == id);
+            }
+            let t_done = t_c.clone();
+            state::spawn_bg(
+                move || {
+                    Command::new("powerprofilesctl")
+                        .args(["set", id])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
+                },
+                move |ok| {
+                    if !ok {
+                        t_done.show_error("Could not switch power profile.");
+                    }
+                },
+            );
+        });
+
+        prof_row.append(&btn);
+        prof_btns.borrow_mut().push((id, btn));
+    }
+
+    display_card.append(
+        SettingRow::stacked(
+            guide,
+            "Power Profiles",
+            "Balance speed, fan noise, and battery life.",
+            "",
+            &prof_row,
+        )
+        .widget(),
+    );
+    display_card.append(&prof_status_lbl);
+    body.append(&display_card);
+
+    {
+        let btns_c = prof_btns.clone();
+        let st_c = prof_status_lbl.clone();
+        state::spawn_bg(query_power_profile, move |st| {
+            if st.available {
+                st_c.set_visible(false);
+                for &(bid, ref b) in btns_c.borrow().iter() {
+                    b.set_sensitive(true);
+                    set_css_flag(b, "selected", bid == st.active);
+                }
+            } else {
+                st_c.set_text("Power profiles are unavailable on this hardware.");
+                st_c.set_visible(true);
+            }
+        });
+    }
+
+    // ── Collapsible Advanced Expander: Eye Comfort & Battery Health ──────────
+    let (adv_exp, adv_body) = make_advanced_expander("Advanced");
+
     let night_guard = Rc::new(Cell::new(false));
     let night_sw = Switch::new();
     night_sw.set_sensitive(false);
-    let night_status_lbl = Label::new(Some("Checking Night Light availability…"));
+    let night_status_lbl = Label::new(Some("Checking Night Light…"));
     night_status_lbl.add_css_class("setting-subtitle");
     night_status_lbl.set_halign(Align::Start);
     night_status_lbl.set_xalign(0.0);
 
-    display_card.append(
+    adv_body.append(
         SettingRow::new(
             guide,
             "Night Light",
-            "Warm the screen color temperature (3800K–4500K) to ease evening eye strain.",
-            "Starts or stops `wlsunset` gracefully in the background.",
+            "Warm screen colors in the evening to ease eye strain.",
+            "",
             None,
             &night_sw,
         )
         .widget(),
     );
-    display_card.append(&night_status_lbl);
-    body.append(&display_card);
+    adv_body.append(&night_status_lbl);
+    adv_body.append(&make_divider());
 
     {
         let g_c = night_guard.clone();
@@ -1005,7 +1262,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                 st_c.set_visible(false);
                 g_c.set(false);
             } else {
-                st_c.set_text("wlsunset is not installed on this system.");
+                st_c.set_text("Night Light is not installed on this device.");
                 st_c.set_visible(true);
             }
         });
@@ -1030,39 +1287,27 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
                             .spawn()
-                            .map(|_| ())
-                            .map_err(|e| format!("Could not start wlsunset: {}", e))
+                            .is_ok()
                     } else {
                         Command::new("pkill")
                             .args(["-x", "wlsunset"])
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
                             .status()
-                            .map(|_| ())
-                            .map_err(|e| format!("Could not stop wlsunset: {}", e))
+                            .is_ok()
                     }
                 },
-                move |res| match res {
-                    Ok(()) => {
+                move |ok| {
+                    if ok {
                         g_done.set(true);
                         sw_done.set_state(active);
                         g_done.set(false);
-                        show_toast(
-                            &t_done,
-                            if active {
-                                "Night Light enabled."
-                            } else {
-                                "Night Light disabled."
-                            },
-                            false,
-                        );
-                    }
-                    Err(err) => {
+                    } else {
                         g_done.set(true);
                         sw_done.set_active(!active);
                         sw_done.set_state(!active);
                         g_done.set(false);
-                        show_toast(&t_done, &err, true);
+                        t_done.show_error("Could not toggle Night Light.");
                     }
                 },
             );
@@ -1070,120 +1315,53 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         });
     }
 
-    // ── Card 4: Power & Wellbeing ────────────────────────────────────────────
-    let power_card = make_section_card(
-        "Power & Wellbeing",
-        Some("Balance performance, battery lifespan, and healthy screen breaks."),
-    );
-
-    let prof_row = GtkBox::new(Orientation::Horizontal, 6);
-    prof_row.set_valign(Align::Center);
-    let prof_btns: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(Vec::new()));
-    let prof_status_lbl = Label::new(Some("Checking power profiles…"));
-    prof_status_lbl.add_css_class("setting-subtitle");
-    prof_status_lbl.set_halign(Align::Start);
-    prof_status_lbl.set_xalign(0.0);
-
-    for &(id, label) in &[
-        ("power-saver", "Power Saver"),
-        ("balanced", "Balanced"),
-        ("performance", "Performance"),
-    ] {
-        let btn = Button::with_label(label);
-        btn.add_css_class("pill-btn");
-        btn.set_sensitive(false);
-
-        let btns_c = prof_btns.clone();
+    let eye_sw = Switch::new();
+    eye_sw.set_active(state::load_appearance_config().eye_break_reminder);
+    {
         let t_c = toast.clone();
-        btn.connect_clicked(move |_| {
-            for &(bid, ref b) in btns_c.borrow().iter() {
-                set_css_flag(b, "selected", bid == id);
+        eye_sw.connect_state_set(move |_, active| {
+            let mut cfg = state::load_appearance_config();
+            cfg.eye_break_reminder = active;
+            if let Err(err) = state::save_appearance_config(&cfg) {
+                t_c.show_error(&err);
             }
-            let t_done = t_c.clone();
-            state::spawn_bg(
-                move || {
-                    Command::new("powerprofilesctl")
-                        .args(["set", id])
-                        .output()
-                        .map_err(|e| format!("powerprofilesctl error: {}", e))
-                        .and_then(|o| {
-                            if o.status.success() {
-                                Ok(())
-                            } else {
-                                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                                Err(if err.is_empty() {
-                                    "Could not switch power profile.".to_string()
-                                } else {
-                                    err
-                                })
-                            }
-                        })
-                },
-                move |res| match res {
-                    Ok(()) => show_toast(&t_done, &format!("Power profile set to {}.", label), false),
-                    Err(err) => show_toast(&t_done, &err, true),
-                },
-            );
+            glib::Propagation::Proceed
         });
-
-        prof_row.append(&btn);
-        prof_btns.borrow_mut().push((id, btn));
     }
-
-    power_card.append(
+    adv_body.append(
         SettingRow::new(
             guide,
-            "Power Profiles",
-            "Trade off peak speed for quieter fans and longer battery life.",
+            "Eye-Break Reminder",
+            "Gentle reminder every 45 minutes to rest your eyes.",
             "",
             None,
-            &prof_row,
+            &eye_sw,
         )
         .widget(),
     );
-    power_card.append(&prof_status_lbl);
-    power_card.append(&make_divider());
+    adv_body.append(&make_divider());
 
-    {
-        let btns_c = prof_btns.clone();
-        let st_c = prof_status_lbl.clone();
-        state::spawn_bg(query_power_profile, move |st| {
-            if st.available {
-                st_c.set_visible(false);
-                for &(bid, ref b) in btns_c.borrow().iter() {
-                    b.set_sensitive(true);
-                    set_css_flag(b, "selected", bid == st.active);
-                }
-            } else {
-                st_c.set_text("Power profiles unavailable on virtual machine / hardware.");
-                st_c.set_visible(true);
-            }
-        });
-    }
-
-    // Preserve Battery Health (80%)
     let bat_path_slot: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
     let bat_guard = Rc::new(Cell::new(false));
     let bat_sw = Switch::new();
     bat_sw.set_sensitive(false);
-    let bat_status_lbl = Label::new(Some("Checking battery charge control…"));
+    let bat_status_lbl = Label::new(Some("Checking battery health support…"));
     bat_status_lbl.add_css_class("setting-subtitle");
     bat_status_lbl.set_halign(Align::Start);
     bat_status_lbl.set_xalign(0.0);
 
-    power_card.append(
+    adv_body.append(
         SettingRow::new(
             guide,
             "Preserve Battery Health (80%)",
-            "Cap charging at 80% on supported laptops to reduce battery wear.",
-            "Writes 80 or 100 to /sys/class/power_supply/BAT*/charge_control_end_threshold.",
+            "Cap charging at 80% on supported laptops to extend battery life.",
+            "",
             None,
             &bat_sw,
         )
         .widget(),
     );
-    power_card.append(&bat_status_lbl);
-    power_card.append(&make_divider());
+    adv_body.append(&bat_status_lbl);
 
     {
         let p_slot = bat_path_slot.clone();
@@ -1201,7 +1379,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
                 g_c.set(false);
             }
             None => {
-                st_c.set_text("Unsupported on virtual machine / hardware.");
+                st_c.set_text("Not supported on this device or virtual machine.");
                 st_c.set_visible(true);
             }
         });
@@ -1225,43 +1403,26 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             state::spawn_bg(
                 move || {
                     if fs::write(&path, format!("{}\n", target_val)).is_ok() {
-                        return Ok(());
+                        return true;
                     }
                     let cmd = format!("echo {} > '{}'", target_val, path.display());
-                    match Command::new("pkexec").args(["sh", "-c", &cmd]).output() {
-                        Ok(o) if o.status.success() => Ok(()),
-                        Ok(o) => {
-                            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                            Err(if err.is_empty() {
-                                "Authorization cancelled or charge limit not writable.".to_string()
-                            } else {
-                                err
-                            })
-                        }
-                        Err(e) => Err(format!("Could not update charge limit: {}", e)),
-                    }
+                    Command::new("pkexec")
+                        .args(["sh", "-c", &cmd])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
                 },
-                move |res| match res {
-                    Ok(()) => {
+                move |ok| {
+                    if ok {
                         g_done.set(true);
                         sw_done.set_state(active);
                         g_done.set(false);
-                        show_toast(
-                            &t_done,
-                            if active {
-                                "Battery charge limit set to 80%."
-                            } else {
-                                "Battery charge limit restored to 100%."
-                            },
-                            false,
-                        );
-                    }
-                    Err(err) => {
+                    } else {
                         g_done.set(true);
                         sw_done.set_active(!active);
                         sw_done.set_state(!active);
                         g_done.set(false);
-                        show_toast(&t_done, &err, true);
+                        t_done.show_error("Could not update battery charge limit.");
                     }
                 },
             );
@@ -1269,42 +1430,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         });
     }
 
-    // Eye-Break Reminder (saved in ~/.config/gulf-os/appearance.json)
-    let eye_sw = Switch::new();
-    eye_sw.set_active(state::load_appearance_config().eye_break_reminder);
-    {
-        let t_c = toast.clone();
-        eye_sw.connect_state_set(move |_, active| {
-            let mut cfg = state::load_appearance_config();
-            cfg.eye_break_reminder = active;
-            match state::save_appearance_config(&cfg) {
-                Ok(()) => show_toast(
-                    &t_c,
-                    if active {
-                        "Eye-break reminders enabled (every 45 min)."
-                    } else {
-                        "Eye-break reminders disabled."
-                    },
-                    false,
-                ),
-                Err(err) => show_toast(&t_c, &err, true),
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    power_card.append(
-        SettingRow::new(
-            guide,
-            "Eye-Break Reminder",
-            "Receive a gentle reminder every 45 minutes to rest your eyes.",
-            "Stored in appearance.json so Gulf OS surfaces can trigger calm breaks.",
-            None,
-            &eye_sw,
-        )
-        .widget(),
-    );
-
-    body.append(&power_card);
+    body.append(&adv_exp);
     scroll.set_child(Some(&body));
     scroll
 }

@@ -1,7 +1,7 @@
 use crate::state::{self, EntryMode};
 use crate::widgets::{
-    make_page_scroll, pass_scroll_to_parent,
-    make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide,
+    make_page_header, make_page_scroll, make_section_card, pass_scroll_to_parent, FloatingToast,
+    HelpActionButton, QuickGuide,
 };
 use gtk4 as gtk;
 use gtk4::glib;
@@ -86,7 +86,7 @@ fn render_mode_cards(
     modes_data: &Rc<RefCell<Vec<EntryMode>>>,
     drafts_slot: &Rc<RefCell<Vec<ModeDraft>>>,
     guide: &QuickGuide,
-    toast: &Label,
+    toast: &FloatingToast,
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -136,7 +136,7 @@ fn render_mode_cards(
         del_btn.button().connect_clicked(move |_| {
             let mut current = collect_modes(&drafts_del.borrow());
             if current.len() <= 1 || idx >= current.len() {
-                show_toast(&toast_del, "Keep at least one entry mode.", true);
+                toast_del.show_error("Keep at least one entry mode.");
                 return;
             }
             current.remove(idx);
@@ -256,7 +256,7 @@ fn render_mode_cards(
     }
 }
 
-pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -268,25 +268,19 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
 
     body.append(&make_page_header(
         "Entry Modes",
-        "Design pre-login & desktop modes that open your apps, silence alerts, and tune focus.",
+        "Design pre-login and desktop modes that open your apps, silence alerts, and tune focus.",
     ));
-
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
 
     let modes_data = Rc::new(RefCell::new(state::load_or_seed_modes()));
     let drafts_slot: Rc<RefCell<Vec<ModeDraft>>> = Rc::new(RefCell::new(Vec::new()));
 
     let wrapper = make_section_card(
         "Configured Modes",
-        Some("Synced automatically as 0644 to /var/lib/gulf-os/greeter-state/modes.json on save."),
+        Some("Changes sync automatically to your login screen."),
     );
 
     let cards_box = GtkBox::new(Orientation::Vertical, 10);
-    render_mode_cards(&cards_box, &modes_data, &drafts_slot, guide, &toast);
+    render_mode_cards(&cards_box, &modes_data, &drafts_slot, guide, toast);
     wrapper.append(&cards_box);
     body.append(&wrapper);
 
@@ -346,19 +340,15 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         save_btn.button().connect_clicked(move |_| {
             let collected = collect_modes(&drafts_c.borrow());
             if collected.is_empty() {
-                show_toast(&toast_c, "Add at least one mode before saving.", true);
+                toast_c.show_error("Add at least one mode before saving.");
                 return;
             }
             match state::save_modes(&collected) {
                 Ok(()) => {
                     *data_c.borrow_mut() = collected;
-                    show_toast(
-                        &toast_c,
-                        "Saved modes & synced 0644 copy to greeter state.",
-                        false,
-                    );
+                    toast_c.show("Entry modes saved");
                 }
-                Err(err) => show_toast(&toast_c, &err, true),
+                Err(err) => toast_c.show_error(&err),
             }
         });
     }

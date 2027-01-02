@@ -18,6 +18,7 @@ mod shelf;
 mod shortcuts;
 mod smart_clipboard;
 mod sysinfo;
+mod theme;
 mod widgets;
 
 use ai_bar::AiBarOverlay;
@@ -62,6 +63,7 @@ struct ShellController {
     osd: OsdPill,
     follow_pill: FollowAlongPill,
     companion_bubble: CompanionBubble,
+    ai_prefs: RefCell<config::AiConfig>,
     active_overlay: RefCell<Option<OverlayKind>>,
 }
 
@@ -144,8 +146,7 @@ impl ShellController {
     }
 
     fn handle_text_selection(&self, text: String) {
-        // Never show the floating selection pill when Gulf AI overlay is open/focused
-        if self.ai_bar.is_open() {
+        if !self.ai_prefs.borrow().ai_follow_along || self.ai_bar.is_open() {
             return;
         }
         self.follow_pill.show_for_selection(text);
@@ -155,8 +156,7 @@ impl ShellController {
         self: &Rc<Self>,
         suggestion: smart_clipboard::ClipboardSuggestion,
     ) {
-        // Ignore copies made while Gulf AI overlay is open/focused
-        if self.ai_bar.is_open() {
+        if !self.ai_prefs.borrow().smart_clipboard_bubbles || self.ai_bar.is_open() {
             return;
         }
         let ctrl = self.clone();
@@ -382,7 +382,19 @@ fn build_shell(app: &Application) {
         )
     };
 
-    let tasks_widget = widgets::build_desktop_widgets(app, companion_state.clone());
+    let widgets_handle = widgets::build_desktop_widgets(app, companion_state.clone());
+    let tasks_widget = widgets_handle.tasks.clone();
+
+    // Immediately apply unified frosted-glass theme, accent, dock size, widget visibility & clock format
+    let initial_appearance = config::load_appearance_config();
+    theme::apply_appearance_css(&initial_appearance);
+    shelf.apply_appearance(&initial_appearance);
+    widgets_handle.apply_appearance(&initial_appearance);
+    if let Some(wp) = initial_appearance.wallpaper_path.clone() {
+        glib::timeout_add_local_once(Duration::from_millis(400), move || {
+            theme::apply_wallpaper_if_needed(Some(&wp), true);
+        });
+    }
 
     let ai_bar = {
         let ctrl_slot = controller_slot.clone();
@@ -416,10 +428,53 @@ fn build_shell(app: &Application) {
         osd,
         follow_pill,
         companion_bubble,
+        ai_prefs: RefCell::new(config::load_ai_config()),
         active_overlay: RefCell::new(None),
     });
 
     *controller_slot.borrow_mut() = Some(controller.clone());
+
+    // Live 500ms config watcher: appearance.json + ai.json + auto day/night theme rollover
+    {
+        let shelf_w = shelf.clone();
+        let widgets_w = widgets_handle.clone();
+        let ctrl_w = controller.clone();
+        let last_app_mtime = RefCell::new(config::appearance_config_mtime());
+        let last_ai_mtime = RefCell::new(config::ai_config_mtime());
+        let last_dark = RefCell::new(theme::resolve_is_dark(&initial_appearance.theme_mode));
+        let last_theme_mode = RefCell::new(initial_appearance.theme_mode.clone());
+
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let cur_app_mtime = config::appearance_config_mtime();
+            let app_changed = cur_app_mtime != *last_app_mtime.borrow();
+            if app_changed {
+                *last_app_mtime.borrow_mut() = cur_app_mtime;
+                let cfg = config::load_appearance_config();
+                *last_dark.borrow_mut() = theme::resolve_is_dark(&cfg.theme_mode);
+                *last_theme_mode.borrow_mut() = cfg.theme_mode.clone();
+                theme::apply_appearance_css(&cfg);
+                shelf_w.apply_appearance(&cfg);
+                widgets_w.apply_appearance(&cfg);
+                theme::apply_wallpaper_if_needed(cfg.wallpaper_path.as_deref(), false);
+            } else if last_theme_mode.borrow().as_str() == "auto" {
+                let now_dark = theme::resolve_is_dark("auto");
+                if now_dark != *last_dark.borrow() {
+                    *last_dark.borrow_mut() = now_dark;
+                    let cfg = config::load_appearance_config();
+                    theme::apply_appearance_css(&cfg);
+                    widgets_w.apply_appearance(&cfg);
+                }
+            }
+
+            let cur_ai_mtime = config::ai_config_mtime();
+            if cur_ai_mtime != *last_ai_mtime.borrow() {
+                *last_ai_mtime.borrow_mut() = cur_ai_mtime;
+                *ctrl_w.ai_prefs.borrow_mut() = config::load_ai_config();
+            }
+
+            glib::ControlFlow::Continue
+        });
+    }
 
     // Post-login consumption of greeter Entry Mode & Quick Notes (after ~1.5s so Niri is ready)
     {

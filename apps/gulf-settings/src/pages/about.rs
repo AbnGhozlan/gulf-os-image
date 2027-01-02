@@ -1,14 +1,11 @@
 use crate::state;
 use crate::widgets::{
-    make_page_scroll,
-    make_page_header, make_section_card, show_confirm_dialog, show_toast,
-    HelpActionButton, QuickGuide, SettingRow, StatusBadge,
+    make_page_header, make_page_scroll, make_section_card, FloatingToast, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Button, Grid, Label, Orientation, ProgressBar,
-    ScrolledWindow, Switch,
+    Align, Box as GtkBox, Button, Grid, Label, Orientation, ProgressBar, ScrolledWindow, Switch,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -90,8 +87,6 @@ fn read_memory_usage() -> (String, Option<f64>) {
     }
 }
 
-/// Reads writable storage from `/var` first (Fedora Atomic / bootc mounts `/` as
-/// read-only composefs), falling back to `/sysroot` and then `/`.
 fn read_storage_usage() -> (String, Option<f64>) {
     let mut fallback: Option<(String, Option<f64>)> = None;
     for mount in ["/var", "/sysroot", "/"] {
@@ -164,7 +159,7 @@ fn read_about_info() -> AboutInfo {
                     .and_then(|r| r.split_once(':').map(|(_, v)| v.trim().to_string()))
             })
         })
-        .unwrap_or_else(|| "Unknown CPU".to_string());
+        .unwrap_or_else(|| "Unknown Processor".to_string());
 
     let (ram, ram_fraction) = read_memory_usage();
     let (disk, disk_fraction) = read_storage_usage();
@@ -187,48 +182,36 @@ fn query_auto_updates() -> AutoUpdateState {
     {
         Ok(out) => {
             let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if txt == "enabled" || txt == "enabled-runtime" {
                 AutoUpdateState {
                     available: true,
                     enabled: true,
-                    status_text: "Enabled — checks and stages updates automatically.".to_string(),
+                    status_text: "Enabled — checks and prepares updates automatically.".to_string(),
                 }
             } else if txt == "disabled" || txt == "static" || txt == "indirect" {
                 AutoUpdateState {
                     available: true,
                     enabled: false,
-                    status_text: "Disabled — updates run only when you click Upgrade Gulf OS."
+                    status_text: "Off — updates run only when you start them from Time Machine."
                         .to_string(),
                 }
             } else {
-                let reason = if !txt.is_empty() {
-                    txt
-                } else if !err.is_empty() {
-                    err
-                } else {
-                    "timer not installed".to_string()
-                };
                 AutoUpdateState {
                     available: false,
                     enabled: false,
-                    status_text: format!("Unavailable ({})", reason),
+                    status_text: "Automatic updates are not available on this device.".to_string(),
                 }
             }
         }
         Err(_) => AutoUpdateState {
             available: false,
             enabled: false,
-            status_text: "systemctl not available in this environment.".to_string(),
+            status_text: "Automatic updates are not available on this device.".to_string(),
         },
     }
 }
 
-fn make_about_tile(key: &str, value: &str) -> GtkBox {
-    make_about_tile_with_bar(key, value, None)
-}
-
-fn make_about_tile_with_bar(key: &str, value: &str, fraction: Option<f64>) -> GtkBox {
+fn make_about_tile(key: &str, value: &str, fraction: Option<f64>) -> GtkBox {
     let tile = GtkBox::new(Orientation::Vertical, 4);
     tile.add_css_class("about-tile");
     tile.set_hexpand(true);
@@ -264,7 +247,7 @@ fn make_about_tile_with_bar(key: &str, value: &str, fraction: Option<f64>) -> Gt
     tile
 }
 
-pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -275,15 +258,9 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     body.set_hexpand(true);
 
     body.append(&make_page_header(
-        "System",
-        "Inspect hardware details, clean up disk space, and control automatic updates.",
+        "About",
+        "View hardware specifications and manage automatic Gulf OS updates.",
     ));
-
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
 
     // ── About Gulf OS Card ───────────────────────────────────────────────────
     let about_card = make_section_card("", None);
@@ -294,7 +271,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     about_t.add_css_class("section-title");
     about_t.set_halign(Align::Start);
     about_t.set_xalign(0.0);
-    let about_s = Label::new(Some("System & hardware snapshot."));
+    let about_s = Label::new(Some("Hardware and system overview."));
     about_s.add_css_class("section-subtitle");
     about_s.set_halign(Align::Start);
     about_s.set_xalign(0.0);
@@ -329,18 +306,18 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             while let Some(child) = about_grid.first_child() {
                 about_grid.remove(&child);
             }
-            about_grid.attach(&make_about_tile("OS VERSION", &info.os_name), 0, 0, 1, 1);
-            about_grid.attach(&make_about_tile("KERNEL", &info.kernel), 1, 0, 1, 1);
-            about_grid.attach(&make_about_tile("PROCESSOR", &info.cpu), 0, 1, 2, 1);
+            about_grid.attach(&make_about_tile("OS VERSION", &info.os_name, None), 0, 0, 1, 1);
+            about_grid.attach(&make_about_tile("KERNEL", &info.kernel, None), 1, 0, 1, 1);
+            about_grid.attach(&make_about_tile("PROCESSOR", &info.cpu, None), 0, 1, 2, 1);
             about_grid.attach(
-                &make_about_tile_with_bar("MEMORY", &info.ram, info.ram_fraction),
+                &make_about_tile("MEMORY", &info.ram, info.ram_fraction),
                 0,
                 2,
                 1,
                 1,
             );
             about_grid.attach(
-                &make_about_tile_with_bar("STORAGE", &info.disk, info.disk_fraction),
+                &make_about_tile("STORAGE", &info.disk, info.disk_fraction),
                 1,
                 2,
                 1,
@@ -366,91 +343,22 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             state::spawn_bg(
                 move || state::copy_to_clipboard(&summary),
                 move |res| match res {
-                    Ok(()) => show_toast(&t_done, "Copied system specs to clipboard.", false),
-                    Err(err) => show_toast(&t_done, &err, true),
+                    Ok(()) => t_done.show("Copied system specs"),
+                    Err(err) => t_done.show_error(&err),
                 },
             );
         });
     }
 
-
-    let maint_card = make_section_card(
-        "Maintenance",
-        Some("Free disk space or restart into firmware setup."),
-    );
-
-    // Maintenance actions
-    let act_grid = Grid::new();
-    act_grid.set_column_spacing(10);
-    act_grid.set_row_spacing(10);
-    act_grid.set_column_homogeneous(true);
-
-    let clean_btn = HelpActionButton::with_subtitle(
-        guide,
-        "Clean System Cache",
-        "Trim systemd journal logs older than 7 days",
-        "Opens a terminal running `sudo journalctl --vacuum-time=7d` to reclaim disk space safely without removing apps.",
-        None,
-        "action-btn",
-    );
-    let toast_cl = toast.clone();
-    clean_btn.button().connect_clicked(move |_| {
-        let res = state::spawn_detached(
-            "foot",
-            &[
-                "-e",
-                "sh",
-                "-c",
-                "sudo journalctl --vacuum-time=7d && echo '\\nCleaned. Press Enter...' && read",
-            ],
-        );
-        if let Err(err) = res {
-            show_toast(&toast_cl, &err, true);
-        }
-    });
-
-    let bios_btn = HelpActionButton::with_subtitle(
-        guide,
-        "Reboot to BIOS / UEFI",
-        "Restart straight into firmware setup screen",
-        "Warning: immediately restarts your computer into BIOS / UEFI settings after confirmation. Save open work first.",
-        Some(StatusBadge::Reboot),
-        "danger-btn",
-    );
-    let parent_bios = parent.clone();
-    let toast_bios = toast.clone();
-    bios_btn.button().connect_clicked(move |_| {
-        let t_ok = toast_bios.clone();
-        show_confirm_dialog(
-            &parent_bios,
-            "Reboot to BIOS / UEFI?",
-            "Your computer will restart immediately into firmware setup (`systemctl reboot --firmware-setup`). Please save all open work before continuing.",
-            "Reboot Now",
-            true,
-            move || {
-                if let Err(err) = state::spawn_detached("systemctl", &["reboot", "--firmware-setup"])
-                {
-                    show_toast(&t_ok, &err, true);
-                }
-            },
-        );
-    });
-
-    act_grid.attach(clean_btn.button(), 0, 0, 1, 1);
-    act_grid.attach(bios_btn.button(), 1, 0, 1, 1);
-    maint_card.append(&act_grid);
-
-    body.append(&maint_card);
-
-    // ── Auto-Updates Toggle Card ─────────────────────────────────────────────
+    // ── Automatic Updates Card ───────────────────────────────────────────────
     let auto_card = make_section_card(
         "Automatic Updates",
-        Some("Checks for and stages Gulf OS updates automatically in the background."),
+        Some("Keep Gulf OS up to date quietly in the background."),
     );
 
     let auto_guard = Rc::new(Cell::new(false));
     let auto_sw = Switch::new();
-    let auto_status_lbl = Label::new(Some("Checking timer status…"));
+    let auto_status_lbl = Label::new(Some("Checking update status…"));
     auto_status_lbl.add_css_class("setting-subtitle");
     auto_status_lbl.set_halign(Align::Start);
     auto_status_lbl.set_xalign(0.0);
@@ -459,9 +367,9 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     auto_card.append(
         SettingRow::new(
             guide,
-            "Auto-Updates Timer",
-            "Downloads updates automatically so they are ready on your next reboot.",
-            "Enables or disables automatic background update checks. Updates apply only when you restart.",
+            "Automatic Updates",
+            "Download updates in the background so they are ready on your next restart.",
+            "Updates never interrupt your work and apply safely after restarting.",
             None,
             &auto_sw,
         )
@@ -507,30 +415,18 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                         .output();
                     match direct {
                         Ok(out) if out.status.success() => Ok(()),
-                        _ => {
-                            // Try graphical polkit elevation if unprivileged.
-                            match Command::new("pkexec")
-                                .args([
-                                    "systemctl",
-                                    action,
-                                    "--now",
-                                    "bootc-fetch-apply-updates.timer",
-                                ])
-                                .output()
-                            {
-                                Ok(out) if out.status.success() => Ok(()),
-                                Ok(out) => {
-                                    let err =
-                                        String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                    Err(if err.is_empty() {
-                                        "Authorization cancelled or systemctl failed.".to_string()
-                                    } else {
-                                        err
-                                    })
-                                }
-                                Err(e) => Err(format!("Could not change timer: {}", e)),
-                            }
-                        }
+                        _ => match Command::new("pkexec")
+                            .args([
+                                "systemctl",
+                                action,
+                                "--now",
+                                "bootc-fetch-apply-updates.timer",
+                            ])
+                            .output()
+                        {
+                            Ok(out) if out.status.success() => Ok(()),
+                            _ => Err("Could not change automatic update setting.".to_string()),
+                        },
                     }
                 },
                 move |res| match res {
@@ -539,26 +435,17 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                         sw_done.set_state(active);
                         g_done.set(false);
                         l_done.set_text(if active {
-                            "Enabled — checks and stages updates automatically."
+                            "Enabled — checks and prepares updates automatically."
                         } else {
-                            "Disabled — updates run only when you click Upgrade Gulf OS."
+                            "Off — updates run only when you start them from Time Machine."
                         });
-                        show_toast(
-                            &t_done,
-                            if active {
-                                "Automatic updates enabled."
-                            } else {
-                                "Automatic updates disabled."
-                            },
-                            false,
-                        );
                     }
                     Err(err) => {
                         g_done.set(true);
                         sw_done.set_active(!active);
                         sw_done.set_state(!active);
                         g_done.set(false);
-                        show_toast(&t_done, &err, true);
+                        t_done.show_error(&err);
                     }
                 },
             );

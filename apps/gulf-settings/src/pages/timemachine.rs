@@ -1,6 +1,6 @@
 use crate::state;
 use crate::widgets::{
-    make_divider, make_page_header, make_page_scroll, make_section_card, show_toast,
+    make_divider, make_page_header, make_page_scroll, make_section_card, FloatingToast,
     HelpActionButton, QuickGuide, StatusBadge,
 };
 use gtk4::prelude::*;
@@ -75,7 +75,7 @@ fn query_bootc_status() -> BootcStatus {
                 if !deployments.is_empty() {
                     return BootcStatus {
                         deployments,
-                        note: "Atomic bootc deployments are healthy. You can roll back at any time.".to_string(),
+                        note: "System snapshots are healthy. You can roll back at any time.".to_string(),
                     };
                 }
             }
@@ -123,36 +123,27 @@ fn query_bootc_status() -> BootcStatus {
             if deployments.is_empty() {
                 BootcStatus {
                     deployments,
-                    note: "bootc is installed, but no image deployment metadata was returned (may require root)."
-                        .to_string(),
+                    note: "Snapshot details require administrator access to inspect.".to_string(),
                 }
             } else {
                 BootcStatus {
                     deployments,
-                    note: "Parsed from bootc status.".to_string(),
+                    note: "System snapshots loaded.".to_string(),
                 }
             }
         }
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            BootcStatus {
-                deployments: Vec::new(),
-                note: if err.is_empty() {
-                    "This system does not appear to be booted via bootc (normal in a dev host or container)."
-                        .to_string()
-                } else {
-                    format!("bootc status unavailable: {}", err)
-                },
-            }
-        }
+        Ok(_) => BootcStatus {
+            deployments: Vec::new(),
+            note: "System snapshots are unavailable on this environment.".to_string(),
+        },
         Err(_) => BootcStatus {
             deployments: Vec::new(),
-            note: "bootc CLI not found (normal outside an atomic Gulf OS install).".to_string(),
+            note: "System snapshots are only available on installed Gulf OS systems.".to_string(),
         },
     }
 }
 
-pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -164,23 +155,17 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
 
     body.append(&make_page_header(
         "Time Machine",
-        "Review atomic Gulf OS deployments, upgrade safely, and roll back when needed.",
+        "Review system snapshots, upgrade safely, and roll back when needed.",
     ));
 
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
-
-    // ── Time Machine (`bootc status`) Card ───────────────────────────────────
+    // ── Time Machine Card ────────────────────────────────────────────────────
     let tm_card = make_section_card(
-        "Time Machine (Atomic OS)",
-        Some("Gulf OS keeps your previous OS snapshot ready so upgrades stay safe and reversible."),
+        "System Snapshots",
+        Some("Gulf OS keeps your previous version ready so every update stays reversible."),
     );
 
     let deploy_list = GtkBox::new(Orientation::Vertical, 8);
-    let tm_loading = Label::new(Some("Inspecting bootc deployments…"));
+    let tm_loading = Label::new(Some("Checking system snapshots…"));
     tm_loading.add_css_class("muted-label");
     tm_loading.set_halign(Align::Start);
     deploy_list.append(&tm_loading);
@@ -260,8 +245,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     let upgrade_btn = HelpActionButton::with_subtitle(
         guide,
         "Upgrade Gulf OS",
-        "Download & stage the newest atomic OS image",
-        "Opens a terminal running `sudo bootc upgrade`. Your current system stays safe until you reboot.",
+        "Download & prepare the newest version",
+        "Your current system stays untouched until you restart.",
         Some(StatusBadge::Reboot),
         "action-btn",
     );
@@ -277,15 +262,15 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ],
         );
         if let Err(err) = res {
-            show_toast(&toast_up, &err, true);
+            toast_up.show_error(&err);
         }
     });
 
     let rollback_btn = HelpActionButton::with_subtitle(
         guide,
         "Rollback to Previous",
-        "Stage the previous known-good OS snapshot",
-        "Opens a terminal running `sudo bootc rollback`. Reboot afterwards to boot cleanly into the previous deployment.",
+        "Restore the previous working snapshot",
+        "Restart after rollback finishes to return to your previous version.",
         Some(StatusBadge::Reboot),
         "action-btn",
     );
@@ -301,7 +286,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ],
         );
         if let Err(err) = res {
-            show_toast(&toast_rb, &err, true);
+            toast_rb.show_error(&err);
         }
     });
 

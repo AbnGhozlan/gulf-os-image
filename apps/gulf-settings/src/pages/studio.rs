@@ -1,8 +1,7 @@
 use crate::state::{self, CompanionConfig};
 use crate::widgets::{
-    make_page_scroll,
-    make_divider, make_page_header, make_section_card, set_css_flag, show_toast, HelpActionButton,
-    QuickGuide, SettingRow,
+    make_divider, make_page_header, make_page_scroll, make_section_card, set_css_flag,
+    FloatingToast, HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::cairo::{self, LineCap, LineJoin};
 use gtk4::glib;
@@ -747,7 +746,7 @@ where
 {
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.set_valign(Align::Center);
-    row.set_halign(Align::End);
+    row.set_halign(Align::Start);
 
     let current = get_val(&draft.borrow()).to_ascii_lowercase();
     let mut buttons: Vec<(String, Button)> = Vec::new();
@@ -782,7 +781,7 @@ where
     row
 }
 
-pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
@@ -794,14 +793,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
 
     body.append(&make_page_header(
         "Companion Studio",
-        "Customize your live desktop & login companion. Changes sync safely to the greeter.",
+        "Customize your live desktop and login companion.",
     ));
-
-    let toast = Label::new(None);
-    toast.add_css_class("toast-bar");
-    toast.set_halign(Align::Start);
-    toast.set_visible(false);
-    body.append(&toast);
 
     let draft = Rc::new(RefCell::new(state::load_companion_config()));
     let tick = Rc::new(Cell::new(0u64));
@@ -868,7 +861,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     xp_pill.set_halign(Align::Start);
 
     let sync_note = Label::new(Some(
-        "Saving writes ~/.config/gulf-os/companion.json and automatically syncs a read-only (0644) copy for the login greeter.",
+        "Changes apply to your desktop companion and appear on the login screen.",
     ));
     sync_note.add_css_class("setting-subtitle");
     sync_note.set_halign(Align::Start);
@@ -972,12 +965,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         |c, v| c.education = v,
     );
     persona_card.append(
-        SettingRow::new(
+        SettingRow::stacked(
             guide,
             "Education / Role",
             "Tailors Gulf AI's specialty and explanation style.",
             "",
-            None,
             &role_pills,
         )
         .widget(),
@@ -1027,12 +1019,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         |c, v| c.skin_tone = v,
     );
     look_card.append(
-        SettingRow::new(
+        SettingRow::stacked(
             guide,
             "Skin Tone",
             "Choose your companion's complexion palette.",
             "",
-            None,
             &skin_pills,
         )
         .widget(),
@@ -1052,12 +1043,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         |c, v| c.hair_style = v,
     );
     look_card.append(
-        SettingRow::new(
+        SettingRow::stacked(
             guide,
             "Hair Style",
             "Select the hairstyle silhouette.",
             "",
-            None,
             &hair_pills,
         )
         .widget(),
@@ -1128,12 +1118,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         |c, v| c.outfit = v,
     );
     look_card.append(
-        SettingRow::new(
+        SettingRow::stacked(
             guide,
             "Outfit",
             "Switch attire including the traditional Gulf Thobe.",
             "",
-            None,
             &outfit_pills,
         )
         .widget(),
@@ -1155,12 +1144,11 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         |c, v| c.accessory = v,
     );
     look_card.append(
-        SettingRow::new(
+        SettingRow::stacked(
             guide,
             "Accessories",
             "Add optional headwear, glasses, coffee, or a gold crown.",
             "",
-            None,
             &acc_pills,
         )
         .widget(),
@@ -1192,12 +1180,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             cfg.name = cfg.name.trim().to_string();
         }
         match state::save_companion_config(&cfg) {
-            Ok(()) => show_toast(
-                &toast_save,
-                "Saved companion & synced 0644 copy to greeter state.",
-                false,
-            ),
-            Err(err) => show_toast(&toast_save, &err, true),
+            Ok(()) => toast_save.show("Companion saved"),
+            Err(err) => toast_save.show_error(&err),
         }
     });
 
