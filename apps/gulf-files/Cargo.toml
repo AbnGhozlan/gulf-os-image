@@ -1,0 +1,18 @@
+[package]
+name = "gulf-files"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "gulf-files"
+path = "src/main.rs"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gulf-ui = { path = "../../crates/gulf-ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = true

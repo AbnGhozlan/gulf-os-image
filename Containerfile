@@ -31,6 +31,11 @@ COPY apps/gulf-super-tap/Cargo.toml ./Cargo.toml
 COPY apps/gulf-super-tap/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release
 
+WORKDIR /build/apps/gulf-files
+COPY apps/gulf-files/Cargo.toml ./Cargo.toml
+COPY apps/gulf-files/src ./src
+RUN CARGO_HOME=/tmp/cargo cargo build --release
+
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
@@ -128,6 +133,7 @@ COPY --from=greeter-builder /build/greeter/target/release/gulf-greeter /usr/bin/
 COPY --from=greeter-builder /build/gulf-shell/target/release/gulf-shell /usr/bin/gulf-shell
 COPY --from=greeter-builder /build/apps/gulf-settings/target/release/gulf-settings /usr/bin/gulf-settings
 COPY --from=greeter-builder /build/apps/gulf-launcher/target/release/gulf-launcher /usr/bin/gulf-launcher
+COPY --from=greeter-builder /build/apps/gulf-files/target/release/gulf-files /usr/bin/gulf-files
 COPY --from=greeter-builder /build/apps/gulf-super-tap/target/release/gulf-super-tap /usr/libexec/gulf-super-tap
 COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
@@ -143,8 +149,8 @@ RUN set -eux && \
     grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
     mkdir -p /var/lib/gulf-os/greeter-state && \
     chmod 1777 /var/lib/gulf-os/greeter-state && \
-    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/bin/gulf-launcher /usr/libexec/gulf-super-tap /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
-    chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
+    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/bin/gulf-launcher /usr/bin/gulf-files /usr/libexec/gulf-super-tap /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
+    chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd /usr/share/applications/gulf-files.desktop && \
     systemctl mask kmsconvt@.service && \
     (systemctl disable getty@tty1.service || true) && \
     systemctl enable NetworkManager.service spice-vdagentd.service greetd.service getty@tty2.service gulf-super-tap.service && \

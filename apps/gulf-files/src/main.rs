@@ -1,0 +1,1731 @@
+mod fs_ops;
+mod git_status;
+mod pane;
+mod quick_look;
+mod shelf;
+mod style;
+mod tags;
+mod tidy;
+
+use fs_ops::{
+    copy_items_to_dir, create_archive, create_folder, delete_from_trash, empty_trash, format_size,
+    list_mounted_drives, move_items_to_dir, move_to_trash, open_detached, open_in_terminal,
+    parse_cli_target, query_disk_usage, rename_entry, restore_from_trash, smart_extract, spawn_bg,
+};
+use git_status::probe_git_status;
+use gtk4::prelude::*;
+use gtk4::{
+    gdk, gio, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, Editable, Entry,
+    EntryIconPosition, EventControllerKey, GestureClick, Label, Orientation, Overflow, Paned,
+    PolicyType, ProgressBar, PropagationPhase, ScrolledWindow, TextView,
+};
+use gulf_ui::ToastController;
+use pane::{FilePane, PaneAction, PaneCallbacks, PaneLocation, ViewMode};
+use quick_look::build_quick_look_card;
+use shelf::{DropShelf, ShelfCallbacks};
+use std::cell::{Cell, RefCell};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tags::{home_dir, resolve_input, AliasStore, ResolvedLocation, TagColor, TagStore};
+use tidy::{
+    build_tidy_preview_card, default_manifest_path, execute_tidy, has_last_tidy_manifest,
+    plan_tidy, undo_tidy,
+};
+
+const SIDEBAR_WIDTH_PX: i32 = 235;
+const WINDOW_WIDTH_PX: i32 = 1040;
+const WINDOW_HEIGHT_PX: i32 = 660;
+
+#[derive(Debug, Clone)]
+enum ClipboardOp {
+    Copy(Vec<PathBuf>),
+    Cut(Vec<PathBuf>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalKind {
+    None,
+    QuickLook,
+    Tidy,
+    Prompt,
+}
+
+#[derive(Clone)]
+struct ModalHost {
+    backdrop: GtkBox,
+    active_kind: Rc<Cell<ModalKind>>,
+    quick_look_path: Rc<RefCell<Option<PathBuf>>>,
+}
+
+impl ModalHost {
+    fn new() -> Self {
+        let backdrop = GtkBox::new(Orientation::Vertical, 0);
+        backdrop.add_css_class("modal-backdrop");
+        backdrop.set_halign(Align::Fill);
+        backdrop.set_valign(Align::Fill);
+        backdrop.set_hexpand(true);
+        backdrop.set_vexpand(true);
+        backdrop.set_visible(false);
+
+        let host = Self {
+            backdrop,
+            active_kind: Rc::new(Cell::new(ModalKind::None)),
+            quick_look_path: Rc::new(RefCell::new(None)),
+        };
+
+        let host_c = host.clone();
+        let click = GestureClick::new();
+        click.set_button(1);
+        click.connect_pressed(move |_, _, x, y| {
+            if let Some(child) = host_c.backdrop.first_child() {
+                if let Some(bounds) = child.compute_bounds(&host_c.backdrop) {
+                    if x >= bounds.x() as f64
+                        && x <= (bounds.x() + bounds.width()) as f64
+                        && y >= bounds.y() as f64
+                        && y <= (bounds.y() + bounds.height()) as f64
+                    {
+                        return;
+                    }
+                }
+            }
+            host_c.close();
+        });
+        host.backdrop.add_controller(click);
+        host
+    }
+
+    fn widget(&self) -> &GtkBox {
+        &self.backdrop
+    }
+
+    fn kind(&self) -> ModalKind {
+        self.active_kind.get()
+    }
+
+    fn is_open(&self) -> bool {
+        self.active_kind.get() != ModalKind::None
+    }
+
+    fn show(&self, kind: ModalKind, card: &GtkBox, ql_path: Option<PathBuf>) {
+        while let Some(child) = self.backdrop.first_child() {
+            self.backdrop.remove(&child);
+        }
+        card.set_halign(Align::Center);
+        card.set_valign(Align::Center);
+        card.set_vexpand(true);
+        self.backdrop.append(card);
+        self.active_kind.set(kind);
+        *self.quick_look_path.borrow_mut() = ql_path;
+        self.backdrop.set_visible(true);
+    }
+
+    fn close(&self) {
+        while let Some(child) = self.backdrop.first_child() {
+            self.backdrop.remove(&child);
+        }
+        self.active_kind.set(ModalKind::None);
+        *self.quick_look_path.borrow_mut() = None;
+        self.backdrop.set_visible(false);
+    }
+}
+
+fn build_prompt_card<FC, FS>(
+    title: &str,
+    subtitle: &str,
+    initial_value: &str,
+    placeholder: &str,
+    confirm_label: &str,
+    on_close: FC,
+    on_submit: FS,
+) -> (GtkBox, Entry)
+where
+    FC: Fn() + 'static,
+    FS: Fn(String) + 'static,
+{
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.add_css_class("prompt-dialog-card");
+    card.set_size_request(400, -1);
+
+    let on_close = Rc::new(on_close);
+    let on_submit = Rc::new(on_submit);
+
+    let hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let titles = GtkBox::new(Orientation::Vertical, 2);
+    titles.set_hexpand(true);
+    let t_lbl = Label::new(Some(title));
+    t_lbl.add_css_class("section-title");
+    t_lbl.set_halign(Align::Start);
+    let s_lbl = Label::new(Some(subtitle));
+    s_lbl.add_css_class("section-subtitle");
+    s_lbl.set_halign(Align::Start);
+    s_lbl.set_wrap(true);
+    titles.append(&t_lbl);
+    titles.append(&s_lbl);
+
+    let close_x = Button::with_label("×");
+    close_x.add_css_class("window-close-btn");
+    {
+        let cb = on_close.clone();
+        close_x.connect_clicked(move |_| cb());
+    }
+    hdr.append(&titles);
+    hdr.append(&close_x);
+
+    let entry = Entry::new();
+    entry.add_css_class("gulf-entry");
+    entry.set_placeholder_text(Some(placeholder));
+    entry.set_text(initial_value);
+    {
+        let sub_c = on_submit.clone();
+        entry.connect_activate(move |e| {
+            sub_c(e.text().to_string());
+        });
+    }
+
+    let footer = GtkBox::new(Orientation::Horizontal, 8);
+    footer.set_halign(Align::End);
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("action-btn");
+    {
+        let cb = on_close.clone();
+        cancel_btn.connect_clicked(move |_| cb());
+    }
+    let ok_btn = Button::with_label(confirm_label);
+    ok_btn.add_css_class("primary-btn");
+    {
+        let e_c = entry.clone();
+        let sub_c = on_submit.clone();
+        ok_btn.connect_clicked(move |_| {
+            sub_c(e_c.text().to_string());
+        });
+    }
+    footer.append(&cancel_btn);
+    footer.append(&ok_btn);
+
+    card.append(&hdr);
+    card.append(&entry);
+    card.append(&footer);
+    (card, entry)
+}
+
+fn is_text_input_focused(win: &ApplicationWindow) -> bool {
+    let Some(focus) = gtk4::prelude::GtkWindowExt::focus(win) else {
+        return false;
+    };
+    focus.is::<Entry>()
+        || focus.is::<TextView>()
+        || focus.is::<Editable>()
+        || focus.ancestor(Entry::static_type()).is_some()
+        || focus.ancestor(TextView::static_type()).is_some()
+}
+
+fn parse_cli_args() -> Result<Option<PathBuf>, ExitCode> {
+    let mut target: Option<PathBuf> = None;
+    for arg in env::args().skip(1) {
+        if arg == "--help" || arg == "-h" {
+            println!("Gulf Files — Gulf OS File Manager");
+            println!("Usage: gulf-files [PATH]");
+            return Err(ExitCode::SUCCESS);
+        }
+        if arg.starts_with('-') {
+            eprintln!("gulf-files: unknown option '{}'", arg);
+            return Err(ExitCode::FAILURE);
+        }
+        if target.is_none() {
+            let candidate = parse_cli_target(&arg);
+            if candidate.exists() {
+                target = Some(if candidate.is_file() {
+                    candidate.parent().map(Path::to_path_buf).unwrap_or(candidate)
+                } else {
+                    candidate
+                });
+            }
+        }
+    }
+    Ok(target)
+}
+
+fn build_ui(app: &Application, initial_dir: PathBuf) {
+    let appearance = gulf_ui::load_appearance();
+    style::load_css();
+    style::apply_appearance(&appearance);
+
+    let watch_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(Some(
+        gulf_ui::watch_appearance(|cfg| style::apply_files_overrides(cfg)),
+    )));
+
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .title("Gulf Files")
+        .decorated(false)
+        .default_width(WINDOW_WIDTH_PX)
+        .default_height(WINDOW_HEIGHT_PX)
+        .build();
+    win.set_size_request(820, 520);
+    win.add_css_class("gulf-window");
+    win.add_css_class("files-window");
+    win.set_icon_name(Some("system-file-manager"));
+
+    {
+        let watch_c = watch_id.clone();
+        win.connect_close_request(move |_| {
+            if let Some(id) = watch_c.borrow_mut().take() {
+                id.remove();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    let root = GtkBox::new(Orientation::Horizontal, 0);
+    root.add_css_class("glass-root");
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    root.set_overflow(Overflow::Hidden);
+
+    let tag_store = Rc::new(RefCell::new(TagStore::load()));
+    let alias_store = Rc::new(RefCell::new(AliasStore::load()));
+    let clipboard: Rc<RefCell<Option<ClipboardOp>>> = Rc::new(RefCell::new(None));
+    let dual_pane_enabled = Rc::new(Cell::new(false));
+    let active_pane_idx = Rc::new(Cell::new(0usize)); // 0 = left, 1 = right
+    let git_gen = Arc::new(AtomicU64::new(0));
+    let modal = ModalHost::new();
+
+    let toast = ToastController::new(&root);
+    toast.add_overlay(modal.widget());
+
+    // ── Left Sidebar (235px wide, Gulf Settings visual identity) ─────────────
+    let sidebar = GtkBox::new(Orientation::Vertical, 6);
+    sidebar.add_css_class("files-sidebar");
+    sidebar.set_size_request(SIDEBAR_WIDTH_PX, -1);
+    sidebar.set_hexpand(false);
+    sidebar.set_vexpand(true);
+
+    let brand_box = GtkBox::new(Orientation::Horizontal, 8);
+    brand_box.set_margin_top(14);
+    brand_box.set_margin_bottom(6);
+    brand_box.set_margin_start(14);
+    brand_box.set_margin_end(14);
+
+    let app_title = Label::new(Some("Gulf Files"));
+    app_title.add_css_class("app-title");
+    app_title.set_halign(Align::Start);
+    app_title.set_xalign(0.0);
+    brand_box.append(&app_title);
+    sidebar.append(&brand_box);
+
+    let nav_scroll = ScrolledWindow::new();
+    nav_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    nav_scroll.set_overlay_scrolling(true);
+    nav_scroll.set_vexpand(true);
+
+    let nav_box = GtkBox::new(Orientation::Vertical, 3);
+    nav_box.set_margin_start(10);
+    nav_box.set_margin_end(10);
+    nav_box.set_margin_bottom(8);
+
+    let places_hdr = Label::new(Some("PLACES"));
+    places_hdr.add_css_class("nav-section-header");
+    places_hdr.set_halign(Align::Start);
+    nav_box.append(&places_hdr);
+
+    let home = home_dir();
+    let places: Vec<(&str, &str, &str, PaneLocation)> = vec![
+        ("Home", "user-home-symbolic", "teal", PaneLocation::Directory(home.clone())),
+        ("Desktop", "user-desktop-symbolic", "indigo", PaneLocation::Directory(home.join("Desktop"))),
+        ("Documents", "folder-documents-symbolic", "blue", PaneLocation::Directory(home.join("Documents"))),
+        ("Downloads", "folder-download-symbolic", "emerald", PaneLocation::Directory(home.join("Downloads"))),
+        ("Pictures", "folder-pictures-symbolic", "purple", PaneLocation::Directory(home.join("Pictures"))),
+        ("Music", "folder-music-symbolic", "amber", PaneLocation::Directory(home.join("Music"))),
+        ("Videos", "folder-videos-symbolic", "sky", PaneLocation::Directory(home.join("Videos"))),
+        ("Trash", "user-trash-symbolic", "slate", PaneLocation::Trash),
+    ];
+
+    let place_buttons: Rc<RefCell<Vec<(PaneLocation, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let tag_buttons: Rc<RefCell<Vec<(TagColor, Button, Label)>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Tags section
+    let tags_hdr = Label::new(Some("TAGS"));
+    tags_hdr.add_css_class("nav-section-header");
+    tags_hdr.set_halign(Align::Start);
+    tags_hdr.set_margin_top(6);
+
+    // Storage card pinned at sidebar bottom
+    let storage_card = GtkBox::new(Orientation::Vertical, 6);
+    storage_card.add_css_class("storage-card");
+    storage_card.set_margin_start(10);
+    storage_card.set_margin_end(10);
+    storage_card.set_margin_bottom(12);
+
+    let storage_hdr = GtkBox::new(Orientation::Horizontal, 6);
+    let storage_title = Label::new(Some("STORAGE"));
+    storage_title.add_css_class("nav-section-header");
+    storage_title.set_halign(Align::Start);
+    storage_title.set_hexpand(true);
+    storage_hdr.append(&storage_title);
+    storage_card.append(&storage_hdr);
+
+    let storage_bar = ProgressBar::new();
+    storage_bar.add_css_class("usage-bar");
+    storage_bar.set_fraction(0.0);
+    storage_card.append(&storage_bar);
+
+    let storage_sub = Label::new(Some("Checking free space…"));
+    storage_sub.add_css_class("storage-sub");
+    storage_sub.set_halign(Align::Start);
+    storage_sub.set_xalign(0.0);
+    storage_card.append(&storage_sub);
+
+    let drives_box = GtkBox::new(Orientation::Vertical, 4);
+    drives_box.set_visible(false);
+    storage_card.append(&drives_box);
+
+    // ── Right Main Area: Toolbar + Paned Content + Drop Shelf ────────────────
+    let main_col = GtkBox::new(Orientation::Vertical, 0);
+    main_col.add_css_class("content-pane");
+    main_col.set_hexpand(true);
+    main_col.set_vexpand(true);
+
+    let toolbar = GtkBox::new(Orientation::Horizontal, 6);
+    toolbar.add_css_class("files-toolbar");
+    toolbar.set_valign(Align::Center);
+
+    let back_btn = Button::from_icon_name("go-previous-symbolic");
+    back_btn.add_css_class("toolbar-btn");
+    back_btn.set_tooltip_text(Some("Back (Alt+Left)"));
+
+    let fwd_btn = Button::from_icon_name("go-next-symbolic");
+    fwd_btn.add_css_class("toolbar-btn");
+    fwd_btn.set_tooltip_text(Some("Forward (Alt+Right)"));
+
+    let up_btn = Button::from_icon_name("go-up-symbolic");
+    up_btn.add_css_class("toolbar-btn");
+    up_btn.set_tooltip_text(Some("Up (Alt+Up)"));
+
+    let git_pill = Label::new(None);
+    git_pill.add_css_class("git-pill");
+    git_pill.set_valign(Align::Center);
+    git_pill.set_visible(false);
+
+    let tb_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    tb_spacer.set_hexpand(true);
+
+    let filter_entry = Entry::new();
+    filter_entry.add_css_class("filter-entry");
+    filter_entry.set_placeholder_text(Some("Filter…"));
+    filter_entry.set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
+    filter_entry.set_size_request(155, -1);
+    filter_entry.set_visible(false);
+
+    let filter_toggle = Button::from_icon_name("system-search-symbolic");
+    filter_toggle.add_css_class("toolbar-btn");
+    filter_toggle.set_tooltip_text(Some("Filter (Ctrl+F)"));
+
+    let undo_tidy_btn = Button::with_label("↶ Undo");
+    undo_tidy_btn.add_css_class("toolbar-btn");
+    undo_tidy_btn.set_tooltip_text(Some("Undo last Smart Tidy"));
+    undo_tidy_btn.set_visible(has_last_tidy_manifest());
+
+    let tidy_btn = Button::with_label("✦ Tidy");
+    tidy_btn.add_css_class("tidy-btn");
+    tidy_btn.set_tooltip_text(Some("Smart Tidy loose files (dry-run preview)"));
+
+    let dual_btn = Button::from_icon_name("view-dual-symbolic");
+    dual_btn.add_css_class("toolbar-btn");
+    dual_btn.set_tooltip_text(Some("Toggle Dual-Pane (F3)"));
+
+    let view_btn = Button::from_icon_name("view-list-symbolic");
+    view_btn.add_css_class("toolbar-btn");
+    view_btn.set_tooltip_text(Some("Switch Grid / List View"));
+
+    let new_folder_btn = Button::from_icon_name("folder-new-symbolic");
+    new_folder_btn.add_css_class("toolbar-btn");
+    new_folder_btn.set_tooltip_text(Some("New Folder (Ctrl+Shift+N)"));
+
+    let hidden_btn = Button::from_icon_name("view-conceal-symbolic");
+    hidden_btn.add_css_class("toolbar-btn");
+    hidden_btn.set_tooltip_text(Some("Toggle Hidden Files (Ctrl+H)"));
+
+    let close_btn = gulf_ui::close_button();
+    close_btn.set_margin_top(0);
+    close_btn.set_margin_end(0);
+    close_btn.set_valign(Align::Center);
+    {
+        let win_c = win.clone();
+        close_btn.connect_clicked(move |_| win_c.close());
+    }
+
+    toolbar.append(&back_btn);
+    toolbar.append(&fwd_btn);
+    toolbar.append(&up_btn);
+    toolbar.append(&git_pill);
+    toolbar.append(&tb_spacer);
+    toolbar.append(&filter_entry);
+    toolbar.append(&filter_toggle);
+    toolbar.append(&undo_tidy_btn);
+    toolbar.append(&tidy_btn);
+    toolbar.append(&dual_btn);
+    toolbar.append(&view_btn);
+    toolbar.append(&new_folder_btn);
+    toolbar.append(&hidden_btn);
+    toolbar.append(&close_btn);
+
+    // Dual-pane container (`gtk4::Paned`)
+    let paned = Paned::new(Orientation::Horizontal);
+    paned.set_hexpand(true);
+    paned.set_vexpand(true);
+    paned.set_shrink_start_child(false);
+    paned.set_shrink_end_child(false);
+
+    // Shared mutable holders for callbacks
+    let left_slot: Rc<RefCell<Option<FilePane>>> = Rc::new(RefCell::new(None));
+    let right_slot: Rc<RefCell<Option<FilePane>>> = Rc::new(RefCell::new(None));
+    let shelf_slot: Rc<RefCell<Option<DropShelf>>> = Rc::new(RefCell::new(None));
+
+    let active_pane = {
+        let l = left_slot.clone();
+        let r = right_slot.clone();
+        let idx = active_pane_idx.clone();
+        let dual = dual_pane_enabled.clone();
+        Rc::new(move || -> FilePane {
+            if dual.get() && idx.get() == 1 {
+                r.borrow().clone().unwrap()
+            } else {
+                l.borrow().clone().unwrap()
+            }
+        })
+    };
+
+    let other_pane = {
+        let l = left_slot.clone();
+        let r = right_slot.clone();
+        let idx = active_pane_idx.clone();
+        Rc::new(move || -> Option<FilePane> {
+            if idx.get() == 0 {
+                r.borrow().clone()
+            } else {
+                l.borrow().clone()
+            }
+        })
+    };
+
+    let refresh_tag_counts = {
+        let store_c = tag_store.clone();
+        let btns_c = tag_buttons.clone();
+        Rc::new(move || {
+            let store = store_c.borrow();
+            for (tag, _, pill) in btns_c.borrow().iter() {
+                let count = store.count_for_tag(*tag);
+                pill.set_text(&count.to_string());
+                pill.set_visible(count > 0);
+            }
+        })
+    };
+
+    let refresh_both_panes = {
+        let l = left_slot.clone();
+        let r = right_slot.clone();
+        let rtc = refresh_tag_counts.clone();
+        Rc::new(move || {
+            if let Some(p) = l.borrow().as_ref() {
+                p.refresh();
+            }
+            if let Some(p) = r.borrow().as_ref() {
+                p.refresh();
+            }
+            rtc();
+        })
+    };
+
+    let sync_toolbar = {
+        let active_p = active_pane.clone();
+        let back_c = back_btn.clone();
+        let fwd_c = fwd_btn.clone();
+        let up_c = up_btn.clone();
+        let view_c = view_btn.clone();
+        let hidden_c = hidden_btn.clone();
+        let tidy_c = tidy_btn.clone();
+        let undo_c = undo_tidy_btn.clone();
+        let place_btns = place_buttons.clone();
+        let tag_btns = tag_buttons.clone();
+        let git_lbl = git_pill.clone();
+        let git_gen_c = git_gen.clone();
+        let l = left_slot.clone();
+        let r = right_slot.clone();
+        let dual_c = dual_pane_enabled.clone();
+        let idx_c = active_pane_idx.clone();
+
+        Rc::new(move || {
+            let pane = active_p();
+            let loc = pane.location();
+            back_c.set_sensitive(pane.can_go_back());
+            fwd_c.set_sensitive(pane.can_go_forward());
+            up_c.set_sensitive(pane.can_go_up());
+            tidy_c.set_sensitive(loc.as_dir().is_some());
+            undo_c.set_visible(has_last_tidy_manifest());
+
+            let is_list = pane.view_mode() == ViewMode::List;
+            view_c.set_icon_name(if is_list {
+                "view-grid-symbolic"
+            } else {
+                "view-list-symbolic"
+            });
+            gulf_ui::set_css_flag(&hidden_c, "active", pane.show_hidden());
+
+            if let (Some(lp), Some(rp)) = (l.borrow().as_ref(), r.borrow().as_ref()) {
+                let d = dual_c.get();
+                lp.set_active_highlight(d && idx_c.get() == 0);
+                rp.set_active_highlight(d && idx_c.get() == 1);
+            }
+
+            for (ploc, btn) in place_btns.borrow().iter() {
+                gulf_ui::set_css_flag(btn, "active", *ploc == loc);
+            }
+            for (tag, btn, _) in tag_btns.borrow().iter() {
+                gulf_ui::set_css_flag(btn, "active", loc == PaneLocation::Tag(*tag));
+            }
+
+            // Async generation-guarded Git Pill probe
+            let gen = git_gen_c.fetch_add(1, Ordering::AcqRel) + 1;
+            if let Some(dir) = loc.as_dir().map(Path::to_path_buf) {
+                let lbl = git_lbl.clone();
+                let g_guard = git_gen_c.clone();
+                spawn_bg(
+                    move || probe_git_status(&dir),
+                    move |status| {
+                        if g_guard.load(Ordering::Acquire) != gen {
+                            return;
+                        }
+                        if let Some(st) = status {
+                            lbl.set_text(&st.pill_text());
+                            gulf_ui::set_css_flag(&lbl, "git-pill-dirty", st.is_dirty());
+                            lbl.set_visible(true);
+                        } else {
+                            lbl.set_visible(false);
+                        }
+                    },
+                );
+            } else {
+                git_lbl.set_visible(false);
+            }
+        })
+    };
+
+    let open_quick_look: Rc<dyn Fn(PathBuf)> = {
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        Rc::new(move |path: PathBuf| {
+            let m_close = modal_c.clone();
+            let t_open = toast_c.clone();
+            let t_ext = toast_c.clone();
+            let r_ext = refresh_c.clone();
+            let card = build_quick_look_card(
+                &path,
+                move || m_close.close(),
+                move |p| {
+                    if let Err(err) = open_detached(&p) {
+                        t_open.show_error(&err);
+                    }
+                },
+                move |p| {
+                    let t_done = t_ext.clone();
+                    let r_done = r_ext.clone();
+                    spawn_bg(
+                        move || smart_extract(&p),
+                        move |res| match res {
+                            Ok(dest) => {
+                                r_done();
+                                let name = dest
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("folder");
+                                t_done.show(&format!("Extracted to {}", name));
+                            }
+                            Err(err) => t_done.show_error(&err),
+                        },
+                    );
+                },
+            );
+            modal_c.show(ModalKind::QuickLook, &card, Some(path));
+        })
+    };
+
+    let run_undo_tidy: Rc<dyn Fn()> = {
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let sync_c = sync_toolbar.clone();
+        let modal_c = modal.clone();
+        Rc::new(move || {
+            modal_c.close();
+            let t_done = toast_c.clone();
+            let r_done = refresh_c.clone();
+            let s_done = sync_c.clone();
+            spawn_bg(
+                move || undo_tidy(&default_manifest_path()),
+                move |res| match res {
+                    Ok(n) => {
+                        r_done();
+                        s_done();
+                        t_done.show(&format!("Restored {} {}", n, if n == 1 { "file" } else { "files" }));
+                    }
+                    Err(err) => t_done.show_error(&err),
+                },
+            );
+        })
+    };
+
+    let open_tidy_dialog: Rc<dyn Fn()> = {
+        let active_p = active_pane.clone();
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let sync_c = sync_toolbar.clone();
+        let undo_c = run_undo_tidy.clone();
+        Rc::new(move || {
+            let Some(dir) = active_p().current_dir() else {
+                toast_c.show_error("Open a folder to run Smart Tidy.");
+                return;
+            };
+            let plan = match plan_tidy(&dir) {
+                Ok(p) => p,
+                Err(err) => {
+                    toast_c.show_error(&err);
+                    return;
+                }
+            };
+            let m_close = modal_c.clone();
+            let m_apply = modal_c.clone();
+            let t_apply = toast_c.clone();
+            let r_apply = refresh_c.clone();
+            let s_apply = sync_c.clone();
+            let u_cb = undo_c.clone();
+            let card = build_tidy_preview_card(
+                &plan,
+                has_last_tidy_manifest(),
+                move || m_close.close(),
+                move |planned| {
+                    m_apply.close();
+                    let t_done = t_apply.clone();
+                    let r_done = r_apply.clone();
+                    let s_done = s_apply.clone();
+                    spawn_bg(
+                        move || execute_tidy(&planned, &default_manifest_path()),
+                        move |res| match res {
+                            Ok(manifest) => {
+                                r_done();
+                                s_done();
+                                t_done.show(&format!(
+                                    "Tidied {} {} — use ↶ Undo to revert",
+                                    manifest.moves.len(),
+                                    if manifest.moves.len() == 1 {
+                                        "file"
+                                    } else {
+                                        "files"
+                                    }
+                                ));
+                            }
+                            Err(err) => t_done.show_error(&err),
+                        },
+                    );
+                },
+                move || u_cb(),
+            );
+            modal_c.show(ModalKind::Tidy, &card, None);
+        })
+    };
+
+    let open_rename_prompt: Rc<dyn Fn(PathBuf)> = {
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let tags_c = tag_store.clone();
+        let refresh_c = refresh_both_panes.clone();
+        Rc::new(move |target: PathBuf| {
+            let current_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let m_close = modal_c.clone();
+            let m_sub = modal_c.clone();
+            let t_sub = toast_c.clone();
+            let ts_sub = tags_c.clone();
+            let r_sub = refresh_c.clone();
+            let p_sub = target.clone();
+            let (card, entry) = build_prompt_card(
+                "Rename Item",
+                "Enter a new name for this file or folder.",
+                &current_name,
+                "New name…",
+                "Rename",
+                move || m_close.close(),
+                move |val| match rename_entry(&p_sub, &val) {
+                    Ok(new_path) => {
+                        {
+                            let mut ts = ts_sub.borrow_mut();
+                            ts.rekey_path(&p_sub, &new_path);
+                            let _ = ts.save();
+                        }
+                        m_sub.close();
+                        r_sub();
+                        t_sub.show("Renamed");
+                    }
+                    Err(err) => t_sub.show_error(&err),
+                },
+            );
+            modal_c.show(ModalKind::Prompt, &card, None);
+            entry.grab_focus();
+        })
+    };
+
+    let open_new_folder_prompt: Rc<dyn Fn()> = {
+        let active_p = active_pane.clone();
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        Rc::new(move || {
+            let Some(dir) = active_p().current_dir() else {
+                toast_c.show_error("Open a folder to create a new subfolder.");
+                return;
+            };
+            let m_close = modal_c.clone();
+            let m_sub = modal_c.clone();
+            let t_sub = toast_c.clone();
+            let r_sub = refresh_c.clone();
+            let (card, entry) = build_prompt_card(
+                "New Folder",
+                "Create a folder inside the current location.",
+                "New Folder",
+                "Folder name…",
+                "Create",
+                move || m_close.close(),
+                move |val| match create_folder(&dir, &val) {
+                    Ok(_) => {
+                        m_sub.close();
+                        r_sub();
+                        t_sub.show("Folder created");
+                    }
+                    Err(err) => t_sub.show_error(&err),
+                },
+            );
+            modal_c.show(ModalKind::Prompt, &card, None);
+            entry.grab_focus();
+            entry.select_region(0, -1);
+        })
+    };
+
+    let open_alias_prompt: Rc<dyn Fn(PathBuf)> = {
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let aliases_c = alias_store.clone();
+        Rc::new(move |dir: PathBuf| {
+            let suggestion = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("folder")
+                .to_ascii_lowercase();
+            let m_close = modal_c.clone();
+            let m_sub = modal_c.clone();
+            let t_sub = toast_c.clone();
+            let a_sub = aliases_c.clone();
+            let (card, entry) = build_prompt_card(
+                "Bookmark as @Alias",
+                "Jump here quickly anytime by typing @name in the path bar.",
+                &suggestion,
+                "e.g. work, bills, assets",
+                "Save Alias",
+                move || m_close.close(),
+                move |val| {
+                    let saved = {
+                        let mut store = a_sub.borrow_mut();
+                        let res = store.set_alias(&val, &dir);
+                        if res.is_ok() {
+                            let _ = store.save();
+                        }
+                        res
+                    };
+                    match saved {
+                        Ok(clean) => {
+                            m_sub.close();
+                            t_sub.show(&format!("Saved @{}", clean));
+                        }
+                        Err(err) => t_sub.show_error(&err),
+                    }
+                },
+            );
+            modal_c.show(ModalKind::Prompt, &card, None);
+            entry.grab_focus();
+            entry.select_region(0, -1);
+        })
+    };
+
+    let execute_paste: Rc<dyn Fn()> = {
+        let active_p = active_pane.clone();
+        let clip_c = clipboard.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let tags_c = tag_store.clone();
+        Rc::new(move || {
+            let Some(dest_dir) = active_p().current_dir() else {
+                toast_c.show_error("Open a folder to paste items.");
+                return;
+            };
+            let Some(op) = clip_c.borrow().clone() else {
+                return;
+            };
+            match op {
+                ClipboardOp::Copy(sources) => {
+                    let t_done = toast_c.clone();
+                    let r_done = refresh_c.clone();
+                    spawn_bg(
+                        move || copy_items_to_dir(&sources, &dest_dir),
+                        move |res| match res {
+                            Ok(n) => {
+                                r_done();
+                                t_done.show(&format!("Copied {} {}", n, if n == 1 { "item" } else { "items" }));
+                            }
+                            Err(err) => t_done.show_error(&err),
+                        },
+                    );
+                }
+                ClipboardOp::Cut(sources) => {
+                    let t_done = toast_c.clone();
+                    let r_done = refresh_c.clone();
+                    let c_done = clip_c.clone();
+                    let ts_done = tags_c.clone();
+                    spawn_bg(
+                        move || move_items_to_dir(&sources, &dest_dir),
+                        move |res| match res {
+                            Ok(moved) => {
+                                {
+                                    let mut ts = ts_done.borrow_mut();
+                                    for (old, new) in &moved {
+                                        ts.rekey_path(old, new);
+                                    }
+                                    let _ = ts.save();
+                                }
+                                *c_done.borrow_mut() = None;
+                                r_done();
+                                t_done.show(&format!(
+                                    "Moved {} {}",
+                                    moved.len(),
+                                    if moved.len() == 1 { "item" } else { "items" }
+                                ));
+                            }
+                            Err(err) => t_done.show_error(&err),
+                        },
+                    );
+                }
+            }
+        })
+    };
+
+    let make_pane_action_handler = {
+        let active_p = active_pane.clone();
+        let other_p = other_pane.clone();
+        let shelf_c = shelf_slot.clone();
+        let clip_c = clipboard.clone();
+        let toast_c = toast.clone();
+        let tags_c = tag_store.clone();
+        let aliases_c = alias_store.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let ql_c = open_quick_look.clone();
+        let rename_c = open_rename_prompt.clone();
+        let mkdir_c = open_new_folder_prompt.clone();
+        let alias_c = open_alias_prompt.clone();
+        let paste_c = execute_paste.clone();
+
+        move |action: PaneAction| match action {
+            PaneAction::OpenExternal(p) => {
+                if let Err(err) = open_detached(&p) {
+                    toast_c.show_error(&err);
+                }
+            }
+            PaneAction::QuickLook(p) => ql_c(p),
+            PaneAction::CopyToOtherPane(paths) => {
+                let Some(dest) = other_p().and_then(|p| p.current_dir()) else {
+                    toast_c.show_error("Open a folder in the other pane first.");
+                    return;
+                };
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(
+                    move || copy_items_to_dir(&paths, &dest),
+                    move |res| match res {
+                        Ok(n) => {
+                            r();
+                            t.show(&format!("Copied {} to other pane", n));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::MoveToOtherPane(paths) => {
+                let Some(dest) = other_p().and_then(|p| p.current_dir()) else {
+                    toast_c.show_error("Open a folder in the other pane first.");
+                    return;
+                };
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                let ts = tags_c.clone();
+                spawn_bg(
+                    move || move_items_to_dir(&paths, &dest),
+                    move |res| match res {
+                        Ok(moved) => {
+                            {
+                                let mut store = ts.borrow_mut();
+                                for (old, new) in &moved {
+                                    store.rekey_path(old, new);
+                                }
+                                let _ = store.save();
+                            }
+                            r();
+                            t.show(&format!("Moved {} to other pane", moved.len()));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::PinToShelf(paths) => {
+                if let Some(shelf) = shelf_c.borrow().as_ref() {
+                    let added = shelf.pin_paths(&paths);
+                    if added > 0 {
+                        toast_c.show(&format!(
+                            "Pinned {} to Drop Shelf",
+                            added
+                        ));
+                    } else {
+                        toast_c.show("Already on Drop Shelf");
+                    }
+                }
+            }
+            PaneAction::CopyClipboard(paths) => {
+                let n = paths.len();
+                *clip_c.borrow_mut() = Some(ClipboardOp::Copy(paths));
+                toast_c.show(&format!("Copied {} {}", n, if n == 1 { "item" } else { "items" }));
+            }
+            PaneAction::CutClipboard(paths) => {
+                let n = paths.len();
+                *clip_c.borrow_mut() = Some(ClipboardOp::Cut(paths));
+                toast_c.show(&format!("Cut {} {}", n, if n == 1 { "item" } else { "items" }));
+            }
+            PaneAction::PasteClipboard => paste_c(),
+            PaneAction::Rename(p) => rename_c(p),
+            PaneAction::Trash(paths) => {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(
+                    move || -> Result<usize, String> {
+                        let mut count = 0usize;
+                        for p in paths {
+                            move_to_trash(&p)?;
+                            count += 1;
+                        }
+                        Ok(count)
+                    },
+                    move |res| match res {
+                        Ok(n) => {
+                            r();
+                            t.show(&format!("Moved {} to Trash", n));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::RestoreTrash(name) => {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(
+                    move || restore_from_trash(&name),
+                    move |res| match res {
+                        Ok(_) => {
+                            r();
+                            t.show("Restored from Trash");
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::DeleteTrashForever(name) => {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(
+                    move || delete_from_trash(&name),
+                    move |res| match res {
+                        Ok(()) => {
+                            r();
+                            t.show("Deleted permanently");
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::EmptyTrash => {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(empty_trash, move |res| match res {
+                    Ok(n) => {
+                        r();
+                        t.show(&format!("Emptied Trash ({} removed)", n));
+                    }
+                    Err(err) => t.show_error(&err),
+                });
+            }
+            PaneAction::SmartExtract(p) => {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                spawn_bg(
+                    move || smart_extract(&p),
+                    move |res| match res {
+                        Ok(dest) => {
+                            r();
+                            let name = dest
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("folder");
+                            t.show(&format!("Extracted to {}", name));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            }
+            PaneAction::OpenTerminal(dir) => {
+                if let Err(err) = open_in_terminal(&dir) {
+                    toast_c.show_error(&err);
+                }
+            }
+            PaneAction::NewFolder => mkdir_c(),
+            PaneAction::ToggleTag(p, tag) => {
+                let added = {
+                    let mut store = tags_c.borrow_mut();
+                    let on = store.toggle_tag(&p, tag);
+                    let _ = store.save();
+                    on
+                };
+                refresh_c();
+                toast_c.show(&if added {
+                    format!("Tagged as {}", tag.label())
+                } else {
+                    format!("Removed {} tag", tag.label())
+                });
+            }
+            PaneAction::BookmarkAlias(dir) => alias_c(dir),
+            PaneAction::ResolvePathInput(raw) => {
+                let resolved = {
+                    let store = aliases_c.borrow();
+                    resolve_input(&raw, &home_dir(), &store)
+                };
+                match resolved {
+                    Some(ResolvedLocation::Trash) => active_p().navigate_to(PaneLocation::Trash),
+                    Some(ResolvedLocation::Tag(tag)) => active_p().navigate_to(PaneLocation::Tag(tag)),
+                    Some(ResolvedLocation::Path(p)) if p.is_dir() => {
+                        active_p().navigate_to(PaneLocation::Directory(p));
+                    }
+                    Some(ResolvedLocation::Path(p)) if p.is_file() => ql_c(p),
+                    _ => toast_c.show_error("Folder or @alias not found."),
+                }
+            }
+        }
+    };
+
+    // Build Left & Right reusable FilePanes
+    let left_pane = FilePane::new(
+        PaneLocation::Directory(initial_dir.clone()),
+        PaneCallbacks {
+            on_focus: {
+                let idx_c = active_pane_idx.clone();
+                let sync_c = sync_toolbar.clone();
+                Rc::new(move || {
+                    if idx_c.replace(0) != 0 {
+                        sync_c();
+                    }
+                })
+            },
+            on_navigate: {
+                let sync_c = sync_toolbar.clone();
+                Rc::new(move |_| sync_c())
+            },
+            on_action: Rc::new(make_pane_action_handler.clone()),
+            is_dual_pane: {
+                let d = dual_pane_enabled.clone();
+                Rc::new(move || d.get())
+            },
+            tag_store: tag_store.clone(),
+        },
+    );
+
+    let right_pane = FilePane::new(
+        PaneLocation::Directory(home_dir()),
+        PaneCallbacks {
+            on_focus: {
+                let idx_c = active_pane_idx.clone();
+                let sync_c = sync_toolbar.clone();
+                Rc::new(move || {
+                    if idx_c.replace(1) != 1 {
+                        sync_c();
+                    }
+                })
+            },
+            on_navigate: {
+                let sync_c = sync_toolbar.clone();
+                Rc::new(move |_| sync_c())
+            },
+            on_action: Rc::new(make_pane_action_handler),
+            is_dual_pane: {
+                let d = dual_pane_enabled.clone();
+                Rc::new(move || d.get())
+            },
+            tag_store: tag_store.clone(),
+        },
+    );
+
+    *left_slot.borrow_mut() = Some(left_pane.clone());
+    *right_slot.borrow_mut() = Some(right_pane.clone());
+
+    paned.set_start_child(Some(left_pane.widget()));
+    paned.set_end_child(None::<&GtkBox>);
+
+    // Populate Sidebar Places
+    for (label, icon, badge, loc) in places {
+        let btn = gulf_ui::sidebar_nav_button(icon, badge, label);
+        let active_p = active_pane.clone();
+        let target = loc.clone();
+        btn.connect_clicked(move |_| {
+            active_p().navigate_to(target.clone());
+        });
+        nav_box.append(&btn);
+        place_buttons.borrow_mut().push((loc, btn));
+    }
+
+    // Populate Sidebar Tags
+    nav_box.append(&tags_hdr);
+    for tag in TagColor::ALL {
+        let btn = Button::new();
+        btn.add_css_class("tag-nav-btn");
+        btn.set_halign(Align::Fill);
+        btn.set_hexpand(true);
+
+        let row = GtkBox::new(Orientation::Horizontal, 8);
+        row.set_valign(Align::Center);
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.add_css_class("tag-dot");
+        dot.add_css_class(tag.dot_class());
+        dot.set_valign(Align::Center);
+
+        let lbl = Label::new(Some(tag.label()));
+        lbl.set_halign(Align::Start);
+        lbl.set_xalign(0.0);
+        lbl.set_hexpand(true);
+
+        let count_pill = Label::new(Some("0"));
+        count_pill.add_css_class("tag-count-pill");
+        count_pill.set_visible(false);
+
+        row.append(&dot);
+        row.append(&lbl);
+        row.append(&count_pill);
+        btn.set_child(Some(&row));
+
+        let active_p = active_pane.clone();
+        btn.connect_clicked(move |_| {
+            active_p().navigate_to(PaneLocation::Tag(tag));
+        });
+        nav_box.append(&btn);
+        tag_buttons.borrow_mut().push((tag, btn, count_pill));
+    }
+
+    nav_scroll.set_child(Some(&nav_box));
+    sidebar.append(&nav_scroll);
+    sidebar.append(&storage_card);
+
+    // Floating Drop Shelf (completely hidden when empty)
+    let shelf = DropShelf::new(ShelfCallbacks {
+        on_move_all: {
+            let active_p = active_pane.clone();
+            let toast_c = toast.clone();
+            let refresh_c = refresh_both_panes.clone();
+            let tags_c = tag_store.clone();
+            let s_slot = shelf_slot.clone();
+            Rc::new(move |paths| {
+                let Some(dest) = active_p().current_dir() else {
+                    toast_c.show_error("Open a folder to move shelf items here.");
+                    return;
+                };
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                let ts = tags_c.clone();
+                let s_done = s_slot.clone();
+                spawn_bg(
+                    move || move_items_to_dir(&paths, &dest),
+                    move |res| match res {
+                        Ok(moved) => {
+                            {
+                                let mut store = ts.borrow_mut();
+                                for (old, new) in &moved {
+                                    store.rekey_path(old, new);
+                                }
+                                let _ = store.save();
+                            }
+                            if let Some(sh) = s_done.borrow().as_ref() {
+                                sh.clear();
+                            }
+                            r();
+                            t.show(&format!("Moved {} items from Shelf", moved.len()));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            })
+        },
+        on_copy_all: {
+            let active_p = active_pane.clone();
+            let toast_c = toast.clone();
+            let refresh_c = refresh_both_panes.clone();
+            let s_slot = shelf_slot.clone();
+            Rc::new(move |paths| {
+                let Some(dest) = active_p().current_dir() else {
+                    toast_c.show_error("Open a folder to copy shelf items here.");
+                    return;
+                };
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                let s_done = s_slot.clone();
+                spawn_bg(
+                    move || copy_items_to_dir(&paths, &dest),
+                    move |res| match res {
+                        Ok(n) => {
+                            if let Some(sh) = s_done.borrow().as_ref() {
+                                sh.clear();
+                            }
+                            r();
+                            t.show(&format!("Copied {} items from Shelf", n));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            })
+        },
+        on_archive: {
+            let active_p = active_pane.clone();
+            let toast_c = toast.clone();
+            let refresh_c = refresh_both_panes.clone();
+            let s_slot = shelf_slot.clone();
+            Rc::new(move |paths, use_zip| {
+                let Some(dest) = active_p().current_dir() else {
+                    toast_c.show_error("Open a folder to save the archive.");
+                    return;
+                };
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                let s_done = s_slot.clone();
+                spawn_bg(
+                    move || create_archive(&paths, &dest, "shelf-archive", use_zip),
+                    move |res| match res {
+                        Ok(out_path) => {
+                            if let Some(sh) = s_done.borrow().as_ref() {
+                                sh.clear();
+                            }
+                            r();
+                            let name = out_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("archive");
+                            t.show(&format!("Created {}", name));
+                        }
+                        Err(err) => t.show_error(&err),
+                    },
+                );
+            })
+        },
+    });
+    *shelf_slot.borrow_mut() = Some(shelf.clone());
+
+    // Toolbar button wiring
+    {
+        let ap = active_pane.clone();
+        back_btn.connect_clicked(move |_| ap().go_back());
+    }
+    {
+        let ap = active_pane.clone();
+        fwd_btn.connect_clicked(move |_| ap().go_forward());
+    }
+    {
+        let ap = active_pane.clone();
+        up_btn.connect_clicked(move |_| ap().go_up());
+    }
+    {
+        let fe = filter_entry.clone();
+        let ap = active_pane.clone();
+        filter_toggle.connect_clicked(move |btn| {
+            let show = !WidgetExt::is_visible(&fe);
+            fe.set_visible(show);
+            gulf_ui::set_css_flag(btn, "active", show);
+            if show {
+                fe.grab_focus();
+            } else {
+                fe.set_text("");
+                ap().set_filter("");
+            }
+        });
+    }
+    {
+        let ap = active_pane.clone();
+        filter_entry.connect_changed(move |entry| {
+            ap().set_filter(&entry.text());
+        });
+    }
+    {
+        let u_cb = run_undo_tidy.clone();
+        undo_tidy_btn.connect_clicked(move |_| u_cb());
+    }
+    {
+        let td = open_tidy_dialog.clone();
+        tidy_btn.connect_clicked(move |_| td());
+    }
+
+    let toggle_dual_pane = {
+        let dual_c = dual_pane_enabled.clone();
+        let paned_c = paned.clone();
+        let right_c = right_pane.clone();
+        let dual_b = dual_btn.clone();
+        let idx_c = active_pane_idx.clone();
+        let sync_c = sync_toolbar.clone();
+        Rc::new(move || {
+            let next = !dual_c.get();
+            dual_c.set(next);
+            gulf_ui::set_css_flag(&dual_b, "active", next);
+            if next {
+                paned_c.set_end_child(Some(right_c.widget()));
+                right_c.refresh();
+                let half = (paned_c.width() / 2).max(320);
+                paned_c.set_position(half);
+            } else {
+                paned_c.set_end_child(None::<&GtkBox>);
+                idx_c.set(0);
+            }
+            sync_c();
+        })
+    };
+    {
+        let tdp = toggle_dual_pane.clone();
+        dual_btn.connect_clicked(move |_| tdp());
+    }
+    {
+        let ap = active_pane.clone();
+        let sync_c = sync_toolbar.clone();
+        view_btn.connect_clicked(move |_| {
+            let p = ap();
+            let next = match p.view_mode() {
+                ViewMode::Grid => ViewMode::List,
+                ViewMode::List => ViewMode::Grid,
+            };
+            p.set_view_mode(next);
+            sync_c();
+        });
+    }
+    {
+        let mk = open_new_folder_prompt.clone();
+        new_folder_btn.connect_clicked(move |_| mk());
+    }
+    {
+        let ap = active_pane.clone();
+        let sync_c = sync_toolbar.clone();
+        hidden_btn.connect_clicked(move |_| {
+            let p = ap();
+            p.set_show_hidden(!p.show_hidden());
+            sync_c();
+        });
+    }
+
+    // Assemble main window
+    main_col.append(&toolbar);
+    main_col.append(&paned);
+    main_col.append(shelf.widget());
+    root.append(&sidebar);
+    root.append(&main_col);
+    win.set_child(Some(toast.overlay()));
+
+    // Global keyboard shortcuts (never hijack Space/typing while an Entry or TextView has focus)
+    let key_ctrl = EventControllerKey::new();
+    key_ctrl.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let win_c = win.clone();
+        let modal_c = modal.clone();
+        let ap = active_pane.clone();
+        let tdp = toggle_dual_pane.clone();
+        let ql = open_quick_look.clone();
+        let ren = open_rename_prompt.clone();
+        let mk = open_new_folder_prompt.clone();
+        let paste_c = execute_paste.clone();
+        let clip_c = clipboard.clone();
+        let shelf_c = shelf_slot.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let sync_c = sync_toolbar.clone();
+        let fe = filter_entry.clone();
+        let ft = filter_toggle.clone();
+
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+            let typing = is_text_input_focused(&win_c);
+
+            if key == gdk::Key::Escape {
+                if modal_c.is_open() {
+                    modal_c.close();
+                    return glib::Propagation::Stop;
+                }
+                if ap().is_path_entry_focused() {
+                    ap().set_path_edit_mode(false);
+                    return glib::Propagation::Stop;
+                }
+                if WidgetExt::is_visible(&fe) {
+                    fe.set_text("");
+                    fe.set_visible(false);
+                    gulf_ui::set_css_flag(&ft, "active", false);
+                    ap().set_filter("");
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+
+            if modal_c.kind() == ModalKind::QuickLook && key == gdk::Key::space {
+                modal_c.close();
+                return glib::Propagation::Stop;
+            }
+
+            if modal_c.is_open() {
+                return glib::Propagation::Proceed;
+            }
+
+            if key == gdk::Key::F3 {
+                tdp();
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && (key == gdk::Key::l || key == gdk::Key::L) {
+                ap().set_path_edit_mode(true);
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && (key == gdk::Key::f || key == gdk::Key::F) {
+                fe.set_visible(true);
+                gulf_ui::set_css_flag(&ft, "active", true);
+                fe.grab_focus();
+                return glib::Propagation::Stop;
+            }
+
+            if typing {
+                return glib::Propagation::Proceed;
+            }
+
+            if key == gdk::Key::space {
+                if let Some(entry) = ap().selected_entry() {
+                    if entry.trash_name.is_none() {
+                        ql(entry.path);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
+            if key == gdk::Key::F2 {
+                if let Some(entry) = ap().selected_entry() {
+                    if entry.trash_name.is_none() {
+                        ren(entry.path);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
+            if key == gdk::Key::F5 || (ctrl && (key == gdk::Key::r || key == gdk::Key::R)) {
+                refresh_c();
+                sync_c();
+                return glib::Propagation::Stop;
+            }
+
+            if key == gdk::Key::Delete {
+                let paths = ap().selected_paths();
+                if !paths.is_empty() && ap().current_dir().is_some() {
+                    let t = toast_c.clone();
+                    let r = refresh_c.clone();
+                    spawn_bg(
+                        move || -> Result<usize, String> {
+                            let mut c = 0usize;
+                            for p in paths {
+                                move_to_trash(&p)?;
+                                c += 1;
+                            }
+                            Ok(c)
+                        },
+                        move |res| match res {
+                            Ok(n) => {
+                                r();
+                                t.show(&format!("Moved {} to Trash", n));
+                            }
+                            Err(err) => t.show_error(&err),
+                        },
+                    );
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
+                ap().activate_selected();
+                return glib::Propagation::Stop;
+            }
+
+            if alt && key == gdk::Key::Left {
+                ap().go_back();
+                return glib::Propagation::Stop;
+            }
+            if alt && key == gdk::Key::Right {
+                ap().go_forward();
+                return glib::Propagation::Stop;
+            }
+            if alt && key == gdk::Key::Up {
+                ap().go_up();
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && shift && (key == gdk::Key::n || key == gdk::Key::N) {
+                mk();
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && (key == gdk::Key::h || key == gdk::Key::H) {
+                let p = ap();
+                p.set_show_hidden(!p.show_hidden());
+                sync_c();
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && (key == gdk::Key::b || key == gdk::Key::B) {
+                let paths = ap().selected_paths();
+                if !paths.is_empty() {
+                    if let Some(sh) = shelf_c.borrow().as_ref() {
+                        let added = sh.pin_paths(&paths);
+                        if added > 0 {
+                            toast_c.show(&format!("Pinned {} to Drop Shelf", added));
+                        } else {
+                            toast_c.show("Already on Drop Shelf");
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if ctrl && (key == gdk::Key::c || key == gdk::Key::C) {
+                let paths = ap().selected_paths();
+                if !paths.is_empty() {
+                    let n = paths.len();
+                    *clip_c.borrow_mut() = Some(ClipboardOp::Copy(paths));
+                    toast_c.show(&format!("Copied {} {}", n, if n == 1 { "item" } else { "items" }));
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if ctrl && (key == gdk::Key::x || key == gdk::Key::X) {
+                let paths = ap().selected_paths();
+                if !paths.is_empty() {
+                    let n = paths.len();
+                    *clip_c.borrow_mut() = Some(ClipboardOp::Cut(paths));
+                    toast_c.show(&format!("Cut {} {}", n, if n == 1 { "item" } else { "items" }));
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if ctrl && (key == gdk::Key::v || key == gdk::Key::V) {
+                paste_c();
+                return glib::Propagation::Stop;
+            }
+
+            glib::Propagation::Proceed
+        });
+    }
+    win.add_controller(key_ctrl);
+
+    // Populate storage usage & mounted drives asynchronously
+    {
+        let home_bg = home_dir();
+        let bar_c = storage_bar.clone();
+        let sub_c = storage_sub.clone();
+        let drives_c = drives_box.clone();
+        let ap = active_pane.clone();
+        spawn_bg(
+            move || (query_disk_usage(&home_bg), list_mounted_drives()),
+            move |(usage, drives)| {
+                if let Some((total, avail)) = usage {
+                    let used = total.saturating_sub(avail);
+                    let frac = if total > 0 {
+                        (used as f64 / total as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    bar_c.set_fraction(frac);
+                    gulf_ui::set_css_flag(&bar_c, "usage-warn", frac >= 0.78 && frac < 0.90);
+                    gulf_ui::set_css_flag(&bar_c, "usage-crit", frac >= 0.90);
+                    sub_c.set_text(&format!("{} free of {}", format_size(avail), format_size(total)));
+                } else {
+                    sub_c.set_text("Storage ready");
+                }
+
+                if !drives.is_empty() {
+                    for (name, path) in drives {
+                        let btn = Button::with_label(&name);
+                        btn.add_css_class("drive-btn");
+                        let row = GtkBox::new(Orientation::Horizontal, 6);
+                        let ico = gtk4::Image::from_icon_name("drive-removable-media-symbolic");
+                        ico.set_pixel_size(14);
+                        let lbl = Label::new(Some(&name));
+                        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        lbl.set_halign(Align::Start);
+                        row.append(&ico);
+                        row.append(&lbl);
+                        btn.set_child(Some(&row));
+
+                        let ap_d = ap.clone();
+                        btn.connect_clicked(move |_| {
+                            ap_d().navigate_to(PaneLocation::Directory(path.clone()));
+                        });
+                        drives_c.append(&btn);
+                    }
+                    drives_c.set_visible(true);
+                }
+            },
+        );
+    }
+
+    refresh_tag_counts();
+    sync_toolbar();
+    win.present();
+}
+
+fn main() -> ExitCode {
+    let initial_dir = match parse_cli_args() {
+        Ok(Some(p)) => p,
+        Ok(None) => home_dir(),
+        Err(code) => return code,
+    };
+
+    glib::set_prgname(Some("gulf-files"));
+    glib::set_application_name("Gulf Files");
+
+    let app = Application::builder()
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    app.connect_activate(move |application| {
+        build_ui(application, initial_dir.clone());
+    });
+
+    let gtk_code = app.run_with_args::<&str>(&[]);
+    if gtk_code == glib::ExitCode::SUCCESS {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
