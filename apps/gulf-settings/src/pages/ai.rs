@@ -11,7 +11,143 @@ use gtk4::{
     ScrolledWindow, Switch,
 };
 use std::cell::{Cell, RefCell};
+use std::process::Command;
 use std::rc::Rc;
+
+fn parse_curl_response(stdout: &[u8]) -> (u16, String) {
+    let text = String::from_utf8_lossy(stdout);
+    if let Some((body, code_str)) = text.rsplit_once('\n') {
+        let code = code_str.trim().parse::<u16>().unwrap_or(0);
+        (code, body.trim().to_string())
+    } else {
+        let trimmed = text.trim();
+        let code = trimmed.parse::<u16>().unwrap_or(0);
+        (code, String::new())
+    }
+}
+
+fn extract_json_error(body: &str) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    val.get("error")
+        .and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str()))
+        .map(|s| {
+            let short: String = s.chars().take(120).collect();
+            short
+        })
+}
+
+fn test_ai_connection(
+    provider: String,
+    gemini_key: String,
+    gemini_model: String,
+    groq_key: String,
+    ollama_url: String,
+    ollama_model: String,
+) -> Result<String, String> {
+    match provider.as_str() {
+        "ollama" => {
+            let base = if ollama_url.trim().is_empty() {
+                "http://127.0.0.1:11434"
+            } else {
+                ollama_url.trim()
+            }
+            .trim_end_matches('/');
+            let url = format!("{}/api/tags", base);
+            let out = Command::new("curl")
+                .args(["-sS", "--max-time", "4", "-w", "\n%{http_code}", &url])
+                .output()
+                .map_err(|e| format!("Could not run curl: {}", e))?;
+            if !out.status.success() {
+                return Err(format!("Could not reach Ollama at {}", base));
+            }
+            let (code, body) = parse_curl_response(&out.stdout);
+            if code == 200 {
+                let target = ollama_model.trim();
+                let model_found = !target.is_empty()
+                    && serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("models")?.as_array().cloned())
+                        .map(|models| {
+                            models.iter().any(|m| {
+                                m.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|n| n == target || n.starts_with(target))
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false);
+                if model_found {
+                    Ok("Connected ✓ (Ollama · model ready)".to_string())
+                } else {
+                    Ok("Connected ✓ (Ollama reachable)".to_string())
+                }
+            } else {
+                Err(format!("Ollama returned HTTP {}", code))
+            }
+        }
+        "groq" => {
+            let key = groq_key.trim();
+            if key.is_empty() {
+                return Err("Enter a Groq API key first.".to_string());
+            }
+            let auth = format!("Authorization: Bearer {}", key);
+            let out = Command::new("curl")
+                .args([
+                    "-sS",
+                    "--max-time",
+                    "6",
+                    "-H",
+                    &auth,
+                    "-w",
+                    "\n%{http_code}",
+                    "https://api.groq.com/openai/v1/models",
+                ])
+                .output()
+                .map_err(|e| format!("Could not run curl: {}", e))?;
+            if !out.status.success() {
+                return Err("Network error reaching Groq API.".to_string());
+            }
+            let (code, body) = parse_curl_response(&out.stdout);
+            if code == 200 {
+                Ok("Connected ✓ (Groq)".to_string())
+            } else if let Some(msg) = extract_json_error(&body) {
+                Err(format!("HTTP {}: {}", code, msg))
+            } else {
+                Err(format!("Groq returned HTTP {}", code))
+            }
+        }
+        _ => {
+            let key = gemini_key.trim();
+            if key.is_empty() {
+                return Err("Enter a Gemini API key first.".to_string());
+            }
+            let model = if gemini_model.trim().is_empty() {
+                "gemini-2.5-flash"
+            } else {
+                gemini_model.trim()
+            };
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}?key={}",
+                model, key
+            );
+            let out = Command::new("curl")
+                .args(["-sS", "--max-time", "6", "-w", "\n%{http_code}", &url])
+                .output()
+                .map_err(|e| format!("Could not run curl: {}", e))?;
+            if !out.status.success() {
+                return Err("Network error reaching Gemini API.".to_string());
+            }
+            let (code, body) = parse_curl_response(&out.stdout);
+            if code == 200 {
+                Ok("Connected ✓ (Gemini)".to_string())
+            } else if let Some(msg) = extract_json_error(&body) {
+                Err(format!("HTTP {}: {}", code, msg))
+            } else {
+                Err(format!("Gemini returned HTTP {}", code))
+            }
+        }
+    }
+}
 
 fn make_secret_row(entry: &Entry, placeholder: &str) -> GtkBox {
     let wrap = GtkBox::new(Orientation::Horizontal, 6);
@@ -399,10 +535,27 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         });
     }
 
-    // ── Save Footer ──────────────────────────────────────────────────────────
+    // ── Save & Test Connection Footer ────────────────────────────────────────
     let footer = GtkBox::new(Orientation::Horizontal, 10);
-    footer.set_halign(Align::End);
+    footer.set_hexpand(true);
     footer.set_margin_top(4);
+    footer.set_valign(Align::Center);
+
+    let conn_status_lbl = Label::new(None);
+    conn_status_lbl.set_halign(Align::Start);
+    conn_status_lbl.set_xalign(0.0);
+    conn_status_lbl.set_hexpand(true);
+    conn_status_lbl.set_wrap(true);
+    conn_status_lbl.set_visible(false);
+
+    let test_btn = HelpActionButton::new(
+        guide,
+        "Test Connection",
+        "Test Connection",
+        "Sends a lightweight check to the selected provider without blocking the UI.",
+        None,
+        "action-btn",
+    );
 
     let save_btn = HelpActionButton::new(
         guide,
@@ -412,6 +565,67 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         None,
         "primary-btn",
     );
+
+    {
+        let prov_test = selected_provider.clone();
+        let g_key_t = gemini_key_entry.clone();
+        let g_model_t = gemini_model_entry.clone();
+        let q_key_t = groq_key_entry.clone();
+        let o_url_t = ollama_url_entry.clone();
+        let o_model_t = ollama_model_entry.clone();
+        let groq_sw_t = prefer_groq_switch.clone();
+        let status_t = conn_status_lbl.clone();
+        let test_btn_c = test_btn.button().clone();
+
+        test_btn.button().connect_clicked(move |_| {
+            let mut provider = prov_test.borrow().clone();
+            if provider == "ollama" && !state::can_use_offline_ai() {
+                provider = "gemini".to_string();
+            } else if provider != "ollama" {
+                provider = if groq_sw_t.is_active() {
+                    "groq".to_string()
+                } else {
+                    "gemini".to_string()
+                };
+            }
+
+            let gk = g_key_t.text().to_string();
+            let gm = g_model_t.text().to_string();
+            let qk = q_key_t.text().to_string();
+            let ou = o_url_t.text().to_string();
+            let om = o_model_t.text().to_string();
+
+            test_btn_c.set_sensitive(false);
+            status_t.remove_css_class("conn-status-ok");
+            status_t.remove_css_class("conn-status-err");
+            status_t.add_css_class("conn-status-pending");
+            status_t.set_text("Testing connection…");
+            status_t.set_visible(true);
+
+            let btn_done = test_btn_c.clone();
+            let st_done = status_t.clone();
+            state::spawn_bg(
+                move || test_ai_connection(provider, gk, gm, qk, ou, om),
+                move |res| {
+                    btn_done.set_sensitive(true);
+                    st_done.remove_css_class("conn-status-pending");
+                    match res {
+                        Ok(msg) => {
+                            st_done.remove_css_class("conn-status-err");
+                            st_done.add_css_class("conn-status-ok");
+                            st_done.set_text(&msg);
+                        }
+                        Err(err) => {
+                            st_done.remove_css_class("conn-status-ok");
+                            st_done.add_css_class("conn-status-err");
+                            st_done.set_text(&err);
+                        }
+                    }
+                    st_done.set_visible(true);
+                },
+            );
+        });
+    }
 
     let prov_save = selected_provider.clone();
     let g_key = gemini_key_entry.clone();
@@ -487,6 +701,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         }
     });
 
+    footer.append(&conn_status_lbl);
+    footer.append(test_btn.button());
     footer.append(save_btn.button());
     body.append(&footer);
 

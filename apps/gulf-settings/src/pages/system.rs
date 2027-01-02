@@ -7,10 +7,10 @@ use crate::widgets::{
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Grid, Label, Orientation, ScrolledWindow,
-    Switch,
+    Align, ApplicationWindow, Box as GtkBox, Button, Grid, Label, Orientation, ProgressBar,
+    ScrolledWindow, Switch,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::process::Command;
 use std::rc::Rc;
@@ -21,7 +21,9 @@ struct AboutInfo {
     kernel: String,
     cpu: String,
     ram: String,
+    ram_fraction: Option<f64>,
     disk: String,
+    disk_fraction: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,109 @@ struct AutoUpdateState {
     available: bool,
     enabled: bool,
     status_text: String,
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const TB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= TB {
+        format!("{:.1} TB", b / TB)
+    } else if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+fn read_memory_usage() -> (String, Option<f64>) {
+    if let Ok(raw) = fs::read_to_string("/proc/meminfo") {
+        let mut total_kb: Option<u64> = None;
+        let mut avail_kb: Option<u64> = None;
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
+            }
+        }
+        if let Some(total) = total_kb {
+            if total > 0 {
+                if let Some(avail) = avail_kb {
+                    let used = total.saturating_sub(avail);
+                    let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
+                    return (
+                        format!(
+                            "{} used of {}",
+                            format_bytes(used.saturating_mul(1024)),
+                            format_bytes(total.saturating_mul(1024))
+                        ),
+                        Some(frac),
+                    );
+                }
+                return (format_bytes(total.saturating_mul(1024)), None);
+            }
+        }
+    }
+
+    let gb = state::total_ram_gb();
+    if gb > 0.0 {
+        (format!("{:.1} GB", gb), None)
+    } else {
+        ("Unknown".to_string(), None)
+    }
+}
+
+/// Reads writable storage from `/var` first (Fedora Atomic / bootc mounts `/` as
+/// read-only composefs), falling back to `/sysroot` and then `/`.
+fn read_storage_usage() -> (String, Option<f64>) {
+    let mut fallback: Option<(String, Option<f64>)> = None;
+    for mount in ["/var", "/sysroot", "/"] {
+        let Ok(out) = Command::new("df").args(["-B1", "-P", mount]).output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let txt = String::from_utf8_lossy(&out.stdout);
+        let Some(line) = txt.lines().nth(1) else {
+            continue;
+        };
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let (Ok(total), Ok(used), Ok(avail)) = (
+            cols[1].parse::<u64>(),
+            cols[2].parse::<u64>(),
+            cols[3].parse::<u64>(),
+        ) else {
+            continue;
+        };
+        if total == 0 {
+            continue;
+        }
+        let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
+        let summary = format!(
+            "{} used of {} ({} free)",
+            format_bytes(used),
+            format_bytes(total),
+            format_bytes(avail)
+        );
+        if avail > 0 && total > 128 * 1024 * 1024 {
+            return (summary, Some(frac));
+        }
+        if fallback.is_none() {
+            fallback = Some((summary, Some(frac)));
+        }
+    }
+    fallback.unwrap_or_else(|| ("Unknown".to_string(), None))
 }
 
 fn read_about_info() -> AboutInfo {
@@ -61,38 +166,17 @@ fn read_about_info() -> AboutInfo {
         })
         .unwrap_or_else(|| "Unknown CPU".to_string());
 
-    let ram = {
-        let gb = state::total_ram_gb();
-        if gb > 0.0 {
-            format!("{:.1} GB", gb)
-        } else {
-            "Unknown".to_string()
-        }
-    };
-
-    let disk = Command::new("df")
-        .args(["-h", "/"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            let line = txt.lines().nth(1)?;
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() >= 4 {
-                Some(format!("{} used of {} ({} free)", cols[2], cols[1], cols[3]))
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "Unknown".to_string());
+    let (ram, ram_fraction) = read_memory_usage();
+    let (disk, disk_fraction) = read_storage_usage();
 
     AboutInfo {
         os_name,
         kernel,
         cpu,
         ram,
+        ram_fraction,
         disk,
+        disk_fraction,
     }
 }
 
@@ -141,7 +225,11 @@ fn query_auto_updates() -> AutoUpdateState {
 }
 
 fn make_about_tile(key: &str, value: &str) -> GtkBox {
-    let tile = GtkBox::new(Orientation::Vertical, 2);
+    make_about_tile_with_bar(key, value, None)
+}
+
+fn make_about_tile_with_bar(key: &str, value: &str, fraction: Option<f64>) -> GtkBox {
+    let tile = GtkBox::new(Orientation::Vertical, 4);
     tile.add_css_class("about-tile");
     tile.set_hexpand(true);
 
@@ -158,6 +246,21 @@ fn make_about_tile(key: &str, value: &str) -> GtkBox {
 
     tile.append(&k);
     tile.append(&v);
+
+    if let Some(frac) = fraction {
+        let clamped = frac.clamp(0.0, 1.0);
+        let bar = ProgressBar::new();
+        bar.set_fraction(clamped);
+        bar.set_margin_top(4);
+        bar.add_css_class("usage-bar");
+        if clamped >= 0.92 {
+            bar.add_css_class("usage-crit");
+        } else if clamped >= 0.80 {
+            bar.add_css_class("usage-warn");
+        }
+        tile.append(&bar);
+    }
+
     tile
 }
 
@@ -183,7 +286,30 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     body.append(&toast);
 
     // ── About Gulf OS Card ───────────────────────────────────────────────────
-    let about_card = make_section_card("About Gulf OS", Some("System & hardware snapshot."));
+    let about_card = make_section_card("", None);
+    let about_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let about_titles = GtkBox::new(Orientation::Vertical, 2);
+    about_titles.set_hexpand(true);
+    let about_t = Label::new(Some("About Gulf OS"));
+    about_t.add_css_class("section-title");
+    about_t.set_halign(Align::Start);
+    about_t.set_xalign(0.0);
+    let about_s = Label::new(Some("System & hardware snapshot."));
+    about_s.add_css_class("section-subtitle");
+    about_s.set_halign(Align::Start);
+    about_s.set_xalign(0.0);
+    about_titles.append(&about_t);
+    about_titles.append(&about_s);
+
+    let copy_specs_btn = Button::with_label("Copy Specs");
+    copy_specs_btn.add_css_class("action-btn");
+    copy_specs_btn.set_valign(Align::Center);
+    copy_specs_btn.set_sensitive(false);
+
+    about_hdr.append(&about_titles);
+    about_hdr.append(&copy_specs_btn);
+    about_card.append(&about_hdr);
+
     let about_grid = Grid::new();
     about_grid.set_column_spacing(10);
     about_grid.set_row_spacing(10);
@@ -195,16 +321,57 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     about_card.append(&about_grid);
     body.append(&about_card);
 
-    state::spawn_bg(read_about_info, move |info| {
-        while let Some(child) = about_grid.first_child() {
-            about_grid.remove(&child);
-        }
-        about_grid.attach(&make_about_tile("OS VERSION", &info.os_name), 0, 0, 1, 1);
-        about_grid.attach(&make_about_tile("KERNEL", &info.kernel), 1, 0, 1, 1);
-        about_grid.attach(&make_about_tile("PROCESSOR", &info.cpu), 0, 1, 2, 1);
-        about_grid.attach(&make_about_tile("MEMORY", &info.ram), 0, 2, 1, 1);
-        about_grid.attach(&make_about_tile("DISK (/)", &info.disk), 1, 2, 1, 1);
-    });
+    let specs_slot: Rc<RefCell<Option<AboutInfo>>> = Rc::new(RefCell::new(None));
+    {
+        let specs_c = specs_slot.clone();
+        let copy_btn_c = copy_specs_btn.clone();
+        state::spawn_bg(read_about_info, move |info| {
+            while let Some(child) = about_grid.first_child() {
+                about_grid.remove(&child);
+            }
+            about_grid.attach(&make_about_tile("OS VERSION", &info.os_name), 0, 0, 1, 1);
+            about_grid.attach(&make_about_tile("KERNEL", &info.kernel), 1, 0, 1, 1);
+            about_grid.attach(&make_about_tile("PROCESSOR", &info.cpu), 0, 1, 2, 1);
+            about_grid.attach(
+                &make_about_tile_with_bar("MEMORY", &info.ram, info.ram_fraction),
+                0,
+                2,
+                1,
+                1,
+            );
+            about_grid.attach(
+                &make_about_tile_with_bar("STORAGE", &info.disk, info.disk_fraction),
+                1,
+                2,
+                1,
+                1,
+            );
+            *specs_c.borrow_mut() = Some(info);
+            copy_btn_c.set_sensitive(true);
+        });
+    }
+
+    {
+        let specs_c = specs_slot.clone();
+        let toast_c = toast.clone();
+        copy_specs_btn.connect_clicked(move |_| {
+            let Some(info) = specs_c.borrow().clone() else {
+                return;
+            };
+            let summary = format!(
+                "OS: {}\nKernel: {}\nCPU: {}\nMemory: {}\nStorage: {}\n",
+                info.os_name, info.kernel, info.cpu, info.ram, info.disk
+            );
+            let t_done = toast_c.clone();
+            state::spawn_bg(
+                move || state::copy_to_clipboard(&summary),
+                move |res| match res {
+                    Ok(()) => show_toast(&t_done, "Copied system specs to clipboard.", false),
+                    Err(err) => show_toast(&t_done, &err, true),
+                },
+            );
+        });
+    }
 
 
     let maint_card = make_section_card(
@@ -278,7 +445,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
     // ── Auto-Updates Toggle Card ─────────────────────────────────────────────
     let auto_card = make_section_card(
         "Automatic Updates",
-        Some("Manage the background systemd timer (`bootc-fetch-apply-updates.timer`)."),
+        Some("Checks for and stages Gulf OS updates automatically in the background."),
     );
 
     let auto_guard = Rc::new(Cell::new(false));
@@ -293,8 +460,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         SettingRow::new(
             guide,
             "Auto-Updates Timer",
-            "Automatically fetch and stage Gulf OS updates in the background.",
-            "Toggles `bootc-fetch-apply-updates.timer` via systemctl. Updates apply only on your next reboot.",
+            "Downloads updates automatically so they are ready on your next reboot.",
+            "Enables or disables automatic background update checks. Updates apply only when you restart.",
             None,
             &auto_sw,
         )

@@ -1,7 +1,10 @@
 pub mod ai;
+pub mod appearance;
 pub mod clipboard;
+pub mod device;
 pub mod modes;
 pub mod network;
+pub mod privacy;
 pub mod studio;
 pub mod system;
 pub mod timemachine;
@@ -9,18 +12,16 @@ pub mod timemachine;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavGroup {
     GulfAi,
+    Personalize,
     Device,
     System,
-    // Batch 2 placeholder hooks:
-    // Appearance,
-    // SoundDisplayPower,
-    // Privacy,
 }
 
 impl NavGroup {
     pub fn label(self) -> &'static str {
         match self {
             NavGroup::GulfAi => "GULF AI",
+            NavGroup::Personalize => "PERSONALIZE",
             NavGroup::Device => "DEVICE",
             NavGroup::System => "SYSTEM",
         }
@@ -33,7 +34,10 @@ pub enum PageId {
     Studio,
     Modes,
     Clipboard,
+    Appearance,
     Network,
+    Device,
+    Privacy,
     System,
     TimeMachine,
 }
@@ -45,7 +49,10 @@ impl PageId {
             PageId::Studio => "studio",
             PageId::Modes => "modes",
             PageId::Clipboard => "clipboard",
+            PageId::Appearance => "appearance",
             PageId::Network => "network",
+            PageId::Device => "device",
+            PageId::Privacy => "privacy",
             PageId::System => "system",
             PageId::TimeMachine => "timemachine",
         }
@@ -57,7 +64,10 @@ impl PageId {
             "studio" | "companion" | "avatar" => Some(PageId::Studio),
             "modes" | "entry-modes" | "entry" => Some(PageId::Modes),
             "clipboard" | "pinned" | "snippets" => Some(PageId::Clipboard),
+            "appearance" | "glass" | "theme" | "wallpaper" | "layout" => Some(PageId::Appearance),
             "network" | "wifi" | "bluetooth" | "bt" => Some(PageId::Network),
+            "device" | "sound" | "audio" | "display" | "power" | "battery" => Some(PageId::Device),
+            "privacy" | "backup" | "screencast" | "export" | "import" => Some(PageId::Privacy),
             "system" | "updates" | "about" => Some(PageId::System),
             "timemachine" | "time-machine" | "time_machine" | "bootc" | "rollback" => {
                 Some(PageId::TimeMachine)
@@ -174,6 +184,46 @@ pub const PAGES: &[PageMeta] = &[
         ],
     },
     PageMeta {
+        id: PageId::Appearance,
+        group: NavGroup::Personalize,
+        icon: "✨",
+        title: "Appearance & Glass",
+        keywords: &[
+            "appearance",
+            "glass",
+            "clear",
+            "tinted",
+            "effects",
+            "smooth",
+            "reduced",
+            "theme",
+            "light",
+            "dark",
+            "midnight",
+            "morning",
+            "auto",
+            "schedule",
+            "wallpaper",
+            "background",
+            "font",
+            "clock",
+            "greeter",
+            "inter",
+            "montserrat",
+            "jetbrains",
+            "serif",
+            "gaps",
+            "radius",
+            "corners",
+            "border",
+            "accent",
+            "touchpad",
+            "scroll",
+            "natural",
+            "niri",
+        ],
+    },
+    PageMeta {
         id: PageId::Network,
         group: NavGroup::Device,
         icon: "📶",
@@ -197,6 +247,72 @@ pub const PAGES: &[PageMeta] = &[
             "bt",
             "radio",
             "nmcli",
+        ],
+    },
+    PageMeta {
+        id: PageId::Device,
+        group: NavGroup::Device,
+        icon: "🎛",
+        title: "Sound, Display & Power",
+        keywords: &[
+            "sound",
+            "audio",
+            "volume",
+            "mute",
+            "mixer",
+            "pipewire",
+            "wpctl",
+            "pactl",
+            "display",
+            "monitor",
+            "scale",
+            "resolution",
+            "brightness",
+            "backlight",
+            "night",
+            "wlsunset",
+            "eye",
+            "comfort",
+            "power",
+            "profile",
+            "saver",
+            "balanced",
+            "performance",
+            "battery",
+            "charge",
+            "80",
+            "break",
+            "reminder",
+        ],
+    },
+    PageMeta {
+        id: PageId::Privacy,
+        group: NavGroup::System,
+        icon: "🛡",
+        title: "Privacy & Backup",
+        keywords: &[
+            "privacy",
+            "shield",
+            "screencast",
+            "share",
+            "screen",
+            "hide",
+            "sensitive",
+            "red",
+            "border",
+            "notifications",
+            "background",
+            "apps",
+            "processes",
+            "monitor",
+            "ram",
+            "kill",
+            "end",
+            "backup",
+            "export",
+            "import",
+            "profile",
+            "json",
         ],
     },
     PageMeta {

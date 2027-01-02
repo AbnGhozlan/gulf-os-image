@@ -64,6 +64,19 @@ pub fn pinned_clipboard_path() -> PathBuf {
     config_dir().join("pinned_clipboard.json")
 }
 
+pub fn appearance_config_path() -> PathBuf {
+    config_dir().join("appearance.json")
+}
+
+pub fn niri_prefs_path() -> PathBuf {
+    config_dir().join("niri_prefs.json")
+}
+
+pub fn niri_user_kdl_path() -> PathBuf {
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/niri/gulf-user.kdl")
+}
+
 /// Best-effort sync of non-sensitive JSON to `/var/lib/gulf-os/greeter-state/<filename>`
 /// with mode `0644` so `gulf-greeter` can display it before login.
 pub fn sync_greeter_state_json(filename: &str, json: &str) {
@@ -474,6 +487,264 @@ pub fn save_pinned_clipboard(items: &[PinnedSnippet]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(items)
         .map_err(|e| format!("Failed to serialize snippets: {}", e))?;
     write_json_file(&pinned_clipboard_path(), &format!("{}\n", json))
+}
+
+// ── Appearance Config (`~/.config/gulf-os/appearance.json`) ──────────────────
+
+fn default_glass_style() -> String {
+    "clear".to_string()
+}
+fn default_effects_level() -> String {
+    "smooth".to_string()
+}
+fn default_theme_mode() -> String {
+    "light".to_string()
+}
+fn default_login_clock_font() -> String {
+    "Montserrat".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_glass_style")]
+    pub glass_style: String,
+    #[serde(default = "default_effects_level")]
+    pub effects_level: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default)]
+    pub wallpaper_path: String,
+    #[serde(default = "default_login_clock_font")]
+    pub login_clock_font: String,
+    #[serde(default)]
+    pub eye_break_reminder: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            glass_style: default_glass_style(),
+            effects_level: default_effects_level(),
+            theme_mode: default_theme_mode(),
+            wallpaper_path: String::new(),
+            login_clock_font: default_login_clock_font(),
+            eye_break_reminder: false,
+        }
+    }
+}
+
+pub fn load_appearance_config() -> AppearanceConfig {
+    let path = appearance_config_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<AppearanceConfig>(&raw) {
+            return cfg;
+        }
+    }
+    AppearanceConfig::default()
+}
+
+pub fn save_appearance_config(cfg: &AppearanceConfig) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize appearance config: {}", e))?;
+    let content = format!("{}\n", json);
+    write_json_file(&appearance_config_path(), &content)?;
+    sync_greeter_state_json("appearance.json", &content);
+    Ok(())
+}
+
+// ── Niri Layout & Privacy Prefs (`~/.config/gulf-os/niri_prefs.json`) ────────
+
+fn default_window_gaps() -> u32 {
+    12
+}
+fn default_corner_radius() -> u32 {
+    12
+}
+fn default_accent_preset() -> String {
+    "gulf-teal".to_string()
+}
+pub fn default_sensitive_app_ids() -> Vec<String> {
+    vec![
+        "1password",
+        "bitwarden",
+        "keepassxc",
+        "org.keepassxc.KeePassXC",
+        "org.telegram.desktop",
+        "signal",
+        "whatsapp",
+        "element",
+        "com.discordapp.Discord",
+    ]
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NiriPrefs {
+    #[serde(default = "default_window_gaps")]
+    pub window_gaps: u32,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: u32,
+    #[serde(default = "default_accent_preset")]
+    pub accent_preset: String,
+    #[serde(default)]
+    pub natural_scroll: bool,
+    #[serde(default)]
+    pub hide_sensitive_apps_screencast: bool,
+    #[serde(default = "default_sensitive_app_ids")]
+    pub sensitive_app_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub red_border_on_share: bool,
+}
+
+impl Default for NiriPrefs {
+    fn default() -> Self {
+        Self {
+            window_gaps: default_window_gaps(),
+            corner_radius: default_corner_radius(),
+            accent_preset: default_accent_preset(),
+            natural_scroll: false,
+            hide_sensitive_apps_screencast: false,
+            sensitive_app_ids: default_sensitive_app_ids(),
+            red_border_on_share: true,
+        }
+    }
+}
+
+pub fn load_niri_prefs() -> NiriPrefs {
+    let path = niri_prefs_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(mut prefs) = serde_json::from_str::<NiriPrefs>(&raw) {
+            prefs.window_gaps = prefs.window_gaps.clamp(4, 24);
+            prefs.corner_radius = prefs.corner_radius.clamp(0, 24);
+            return prefs;
+        }
+    }
+    NiriPrefs::default()
+}
+
+pub fn save_niri_prefs_json(prefs: &NiriPrefs) -> Result<(), String> {
+    let mut normalized = prefs.clone();
+    normalized.window_gaps = normalized.window_gaps.clamp(4, 24);
+    normalized.corner_radius = normalized.corner_radius.clamp(0, 24);
+    let json = serde_json::to_string_pretty(&normalized)
+        .map_err(|e| format!("Failed to serialize Niri preferences: {}", e))?;
+    write_json_file(&niri_prefs_path(), &format!("{}\n", json))
+}
+
+// ── Gulf Profile Backup (`~/Gulf-OS-Profile-Backup.json`) ────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GulfProfileBackup {
+    pub format_version: u32,
+    pub exported_at_unix: u64,
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_clipboard: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub niri_prefs: Option<serde_json::Value>,
+}
+
+fn read_optional_json(path: &Path) -> Option<serde_json::Value> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw).ok()
+}
+
+pub fn export_profile_backup() -> Result<PathBuf, String> {
+    let exported_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // Intentionally excludes ai.json so API keys are never exported.
+    let backup = GulfProfileBackup {
+        format_version: 1,
+        exported_at_unix,
+        note: "Gulf OS portable profile backup (ai.json API keys excluded)".to_string(),
+        companion: read_optional_json(&companion_config_path()),
+        modes: read_optional_json(&modes_config_path()),
+        pinned_clipboard: read_optional_json(&pinned_clipboard_path()),
+        appearance: read_optional_json(&appearance_config_path()),
+        niri_prefs: read_optional_json(&niri_prefs_path()),
+    };
+
+    let json = serde_json::to_string_pretty(&backup)
+        .map_err(|e| format!("Failed to serialize profile backup: {}", e))?;
+
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let dest = PathBuf::from(home).join("Gulf-OS-Profile-Backup.json");
+    fs::write(&dest, format!("{}\n", json))
+        .map_err(|e| format!("Could not write {}: {}", dest.display(), e))?;
+    Ok(dest)
+}
+
+pub fn import_profile_backup(
+    path: &Path,
+) -> Result<(usize, Option<AppearanceConfig>, Option<NiriPrefs>), String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+    let backup = serde_json::from_str::<GulfProfileBackup>(&raw)
+        .map_err(|e| format!("Invalid backup file format: {}", e))?;
+
+    let mut restored = 0usize;
+    let mut restored_appearance: Option<AppearanceConfig> = None;
+    let mut restored_niri: Option<NiriPrefs> = None;
+
+    if let Some(val) = backup.companion {
+        let json = serde_json::to_string_pretty(&val)
+            .map_err(|e| format!("Invalid companion data: {}", e))?;
+        let content = format!("{}\n", json);
+        write_json_file(&companion_config_path(), &content)?;
+        sync_greeter_state_json("companion.json", &content);
+        restored += 1;
+    }
+
+    if let Some(val) = backup.modes {
+        let json =
+            serde_json::to_string_pretty(&val).map_err(|e| format!("Invalid modes data: {}", e))?;
+        let content = format!("{}\n", json);
+        write_json_file(&modes_config_path(), &content)?;
+        sync_greeter_state_json("modes.json", &content);
+        restored += 1;
+    }
+
+    if let Some(val) = backup.pinned_clipboard {
+        let json = serde_json::to_string_pretty(&val)
+            .map_err(|e| format!("Invalid clipboard data: {}", e))?;
+        write_json_file(&pinned_clipboard_path(), &format!("{}\n", json))?;
+        restored += 1;
+    }
+
+    if let Some(val) = backup.appearance {
+        let cfg = serde_json::from_value::<AppearanceConfig>(val)
+            .map_err(|e| format!("Invalid appearance data: {}", e))?;
+        save_appearance_config(&cfg)?;
+        restored_appearance = Some(cfg);
+        restored += 1;
+    }
+
+    if let Some(val) = backup.niri_prefs {
+        let mut prefs = serde_json::from_value::<NiriPrefs>(val)
+            .map_err(|e| format!("Invalid Niri preferences data: {}", e))?;
+        prefs.window_gaps = prefs.window_gaps.clamp(4, 24);
+        prefs.corner_radius = prefs.corner_radius.clamp(0, 24);
+        save_niri_prefs_json(&prefs)?;
+        restored_niri = Some(prefs);
+        restored += 1;
+    }
+
+    if restored == 0 {
+        return Err("Backup file did not contain any recognized Gulf OS settings.".to_string());
+    }
+
+    Ok((restored, restored_appearance, restored_niri))
 }
 
 // ── System & Thread Helpers (NO tokio runtime) ───────────────────────────────

@@ -334,6 +334,7 @@ impl HelpActionButton {
 pub fn make_page_header(title: &str, subtitle: &str) -> GtkBox {
     let header = GtkBox::new(Orientation::Vertical, 3);
     header.set_margin_bottom(6);
+    header.set_margin_end(42);
 
     let title_lbl = Label::new(Some(title));
     title_lbl.add_css_class("page-title");

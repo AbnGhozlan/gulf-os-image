@@ -1,3 +1,4 @@
+mod niri_kdl;
 mod pages;
 mod state;
 mod style;
@@ -7,7 +8,7 @@ use gtk4::{gio, glib};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition, Label,
-    Orientation, PolicyType, ScrolledWindow, Stack, StackTransitionType,
+    Orientation, Overlay, PolicyType, ScrolledWindow, Stack, StackTransitionType,
 };
 use pages::{NavGroup, PageId, PAGES};
 use std::cell::RefCell;
@@ -28,16 +29,16 @@ fn parse_cli_args() -> CliResult {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!("Gulf Settings — Gulf OS Control Center");
-            println!("Usage: gulf-settings [--tab <ai|studio|modes|clipboard|network|system|timemachine>]");
+            println!("Usage: gulf-settings [--tab <ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine>]");
             return CliResult::Exit(ExitCode::SUCCESS);
         } else if arg == "--tab" {
             let Some(val) = args.next() else {
-                eprintln!("gulf-settings: --tab requires a value (ai|studio|modes|clipboard|network|system|timemachine)");
+                eprintln!("gulf-settings: --tab requires a value (ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)");
                 return CliResult::Exit(ExitCode::FAILURE);
             };
             let Some(page) = PageId::parse(&val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system|timemachine)",
+                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)",
                     val
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
@@ -46,7 +47,7 @@ fn parse_cli_args() -> CliResult {
         } else if let Some(val) = arg.strip_prefix("--tab=") {
             let Some(page) = PageId::parse(val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system|timemachine)",
+                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|appearance|network|device|privacy|system|timemachine)",
                     val
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
@@ -63,6 +64,7 @@ fn parse_cli_args() -> CliResult {
 
 fn build_ui(app: &Application, initial_tab: PageId) {
     style::load_css();
+    style::apply_appearance(&state::load_appearance_config());
 
     let win = ApplicationWindow::builder()
         .application(app)
@@ -104,7 +106,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
 
     // Smart Fuzzy + Intent Search Entry
     let search_entry = Entry::new();
-    search_entry.set_placeholder_text(Some("Search (wifi, qr, key, rollback…)"));
+    search_entry.set_placeholder_text(Some("Search settings..."));
     search_entry.set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
     search_entry.add_css_class("sidebar-search");
     search_entry.set_margin_start(12);
@@ -121,12 +123,14 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     guide_wrap.append(guide.widget());
     guide_wrap.append(&guide_toggle);
 
-    // Grouped Nav List inside a scrollable container
+    // Grouped Nav List inside a smooth scrollable container
     let nav_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .vexpand(true)
         .build();
+    nav_scroll.set_propagate_natural_height(false);
+    nav_scroll.set_propagate_natural_width(false);
     nav_scroll.set_kinetic_scrolling(true);
     let nav_box = GtkBox::new(Orientation::Vertical, 3);
     nav_box.set_margin_start(10);
@@ -156,14 +160,40 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     stack.add_named(&pages::studio::build_page(&guide), Some(PageId::Studio.slug()));
     stack.add_named(&pages::modes::build_page(&guide), Some(PageId::Modes.slug()));
     stack.add_named(&pages::clipboard::build_page(&guide), Some(PageId::Clipboard.slug()));
+    stack.add_named(
+        &pages::appearance::build_page(&win, &guide),
+        Some(PageId::Appearance.slug()),
+    );
     stack.add_named(&pages::network::build_page(&win, &guide), Some(PageId::Network.slug()));
+    stack.add_named(&pages::device::build_page(&guide), Some(PageId::Device.slug()));
+    stack.add_named(
+        &pages::privacy::build_page(&win, &guide),
+        Some(PageId::Privacy.slug()),
+    );
     stack.add_named(&pages::system::build_page(&win, &guide), Some(PageId::System.slug()));
     stack.add_named(
         &pages::timemachine::build_page(&guide),
         Some(PageId::TimeMachine.slug()),
     );
 
-    content_wrap.append(&stack);
+    let overlay = Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_vexpand(true);
+    overlay.set_child(Some(&stack));
+
+    let close_btn = Button::with_label("×");
+    close_btn.add_css_class("window-close-btn");
+    close_btn.set_halign(Align::End);
+    close_btn.set_valign(Align::Start);
+    close_btn.set_margin_top(14);
+    close_btn.set_margin_end(16);
+    let win_close = win.clone();
+    close_btn.connect_clicked(move |_| {
+        win_close.close();
+    });
+    overlay.add_overlay(&close_btn);
+
+    content_wrap.append(&overlay);
 
     // Build grouped sidebar entries
     let nav_buttons: Rc<RefCell<Vec<(PageId, Button)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -171,12 +201,9 @@ fn build_ui(app: &Application, initial_tab: PageId) {
 
     let groups = [
         NavGroup::GulfAi,
+        NavGroup::Personalize,
         NavGroup::Device,
         NavGroup::System,
-        // Batch 2 placeholder hooks:
-        // NavGroup::Appearance,
-        // NavGroup::SoundDisplayPower,
-        // NavGroup::Privacy,
     ];
 
     for group in groups {
