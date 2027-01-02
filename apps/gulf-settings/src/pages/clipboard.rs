@@ -2,7 +2,6 @@ use crate::state::{self, PinnedSnippet};
 use crate::widgets::{
     make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide, StatusBadge,
 };
-use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Entry, Label, Orientation, PolicyType, ScrolledWindow, TextView, WrapMode,
@@ -82,8 +81,9 @@ fn render_snippets(
         copy_btn.button().connect_clicked(move |_| {
             let toast_done = toast_copy.clone();
             let lbl_done = label_c.clone();
+            let value = content_c.clone();
             state::spawn_bg(
-                move || state::copy_to_clipboard(&content_c),
+                move || state::copy_to_clipboard(&value),
                 move |res| match res {
                     Ok(()) => show_toast(&toast_done, &format!("Copied \"{}\" to clipboard.", lbl_done), false),
                     Err(err) => show_toast(&toast_done, &err, true),

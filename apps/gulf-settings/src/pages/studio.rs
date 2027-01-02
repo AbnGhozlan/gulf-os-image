@@ -3,7 +3,6 @@ use crate::widgets::{
     make_divider, make_page_header, make_section_card, set_css_flag, show_toast, HelpActionButton,
     QuickGuide, SettingRow, StatusBadge,
 };
-use gtk4 as gtk;
 use gtk4::cairo::{self, LineCap, LineJoin};
 use gtk4::glib;
 use gtk4::prelude::*;

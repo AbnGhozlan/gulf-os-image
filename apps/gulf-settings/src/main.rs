@@ -3,7 +3,6 @@ mod state;
 mod style;
 mod widgets;
 
-use gtk4 as gtk;
 use gtk4::{gio, glib};
 use gtk4::prelude::*;
 use gtk4::{
