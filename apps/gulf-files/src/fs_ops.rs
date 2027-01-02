@@ -84,11 +84,16 @@ pub fn split_stem_ext(file_name: &str, is_dir: bool) -> (&str, &str) {
     for ext in COMPOUND_EXTS {
         if lower.ends_with(ext) && file_name.len() > ext.len() {
             let cut = file_name.len() - ext.len();
-            return (&file_name[..cut], &file_name[cut..]);
+            if let (Some(stem), Some(suffix)) = (file_name.get(..cut), file_name.get(cut..)) {
+                return (stem, suffix);
+            }
         }
     }
     match file_name.rfind('.') {
-        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
+        Some(idx) if idx > 0 => match (file_name.get(..idx), file_name.get(idx..)) {
+            (Some(stem), Some(suffix)) => (stem, suffix),
+            _ => (file_name, ""),
+        },
         _ => (file_name, ""),
     }
 }
@@ -618,7 +623,9 @@ pub fn archive_stem(path: &Path) -> String {
         ".zip",
     ] {
         if lower.ends_with(ext) && name.len() > ext.len() {
-            return name[..name.len() - ext.len()].to_string();
+            if let Some(stem) = name.get(..name.len() - ext.len()) {
+                return stem.to_string();
+            }
         }
     }
     name.to_string()

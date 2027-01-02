@@ -423,8 +423,9 @@ impl TransferManager {
         let title = if sources.len() == 1 {
             format!(
                 "Copying {}",
-                sources[0]
-                    .file_name()
+                sources
+                    .first()
+                    .and_then(|p| p.file_name())
                     .and_then(|n| n.to_str())
                     .unwrap_or("item")
             )
@@ -487,8 +488,9 @@ impl TransferManager {
         let title = if sources.len() == 1 {
             format!(
                 "Moving {}",
-                sources[0]
-                    .file_name()
+                sources
+                    .first()
+                    .and_then(|p| p.file_name())
                     .and_then(|n| n.to_str())
                     .unwrap_or("item")
             )
@@ -735,7 +737,8 @@ impl TransferManager {
             }
         } else {
             self.pill_btn.set_visible(false);
-            if let Some(pop) = self.popover.borrow_mut().take() {
+            let old_pop = { self.popover.borrow_mut().take() };
+            if let Some(pop) = old_pop {
                 pop.popdown();
                 pop.unparent();
             }
@@ -749,7 +752,8 @@ impl TransferManager {
     }
 
     fn toggle_popover(&self) {
-        if let Some(pop) = self.popover.borrow_mut().take() {
+        let old_pop = { self.popover.borrow_mut().take() };
+        if let Some(pop) = old_pop {
             pop.popdown();
             pop.unparent();
             return;

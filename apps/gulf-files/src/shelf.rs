@@ -77,7 +77,8 @@ impl DropShelf {
             let cb = callbacks.on_archive.clone();
             let popover_slot: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
             archive_btn.connect_clicked(move |btn| {
-                if let Some(old) = popover_slot.borrow_mut().take() {
+                let old_pop = { popover_slot.borrow_mut().take() };
+                if let Some(old) = old_pop {
                     old.popdown();
                     old.unparent();
                 }

@@ -319,21 +319,43 @@ thread_local! {
 }
 
 fn render_svg_texture(kind: IconKind, render_px: i32) -> Option<gdk::MemoryTexture> {
+    if render_px <= 0 {
+        return None;
+    }
     let svg = icon_svg(kind);
     let loader = gdk_pixbuf::PixbufLoader::with_mime_type("image/svg+xml").ok()?;
     loader.set_size(render_px, render_px);
-    loader.write(svg.as_bytes()).ok()?;
-    loader.close().ok()?;
+    let write_ok = loader.write(svg.as_bytes()).is_ok();
+    let close_ok = loader.close().is_ok();
+    if !write_ok || !close_ok {
+        return None;
+    }
     let pb = loader.pixbuf()?;
     let width = pb.width();
     let height = pb.height();
     let rowstride = pb.rowstride();
-    let format = if pb.has_alpha() {
+    let has_alpha = pb.has_alpha();
+    let bpp: usize = if has_alpha { 4 } else { 3 };
+    if width <= 0 || height <= 0 || rowstride <= 0 {
+        return None;
+    }
+    let min_row = (width as usize).saturating_mul(bpp);
+    if (rowstride as usize) < min_row {
+        return None;
+    }
+    let required_len = ((height - 1) as usize)
+        .saturating_mul(rowstride as usize)
+        .saturating_add(min_row);
+    let raw = pb.read_pixel_bytes();
+    if raw.len() < required_len {
+        return None;
+    }
+    let format = if has_alpha {
         gdk::MemoryFormat::R8g8b8a8
     } else {
         gdk::MemoryFormat::R8g8b8
     };
-    let bytes = glib::Bytes::from_owned(pb.read_pixel_bytes().to_vec());
+    let bytes = glib::Bytes::from_owned(raw.to_vec());
     Some(gdk::MemoryTexture::new(
         width,
         height,

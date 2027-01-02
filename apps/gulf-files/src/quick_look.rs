@@ -156,7 +156,21 @@ pub fn decode_scaled_image(
     let height = pb.height();
     let rowstride = pb.rowstride();
     let has_alpha = pb.has_alpha();
+    let bpp: usize = if has_alpha { 4 } else { 3 };
+    if width <= 0 || height <= 0 || rowstride <= 0 {
+        return Err("Invalid image dimensions.".to_string());
+    }
+    let min_row = (width as usize).saturating_mul(bpp);
+    if (rowstride as usize) < min_row {
+        return Err("Invalid image rowstride.".to_string());
+    }
+    let required_len = ((height - 1) as usize)
+        .saturating_mul(rowstride as usize)
+        .saturating_add(min_row);
     let data = pb.read_pixel_bytes().to_vec();
+    if data.len() < required_len {
+        return Err("Truncated image pixel buffer.".to_string());
+    }
     Ok((
         ThumbPixels {
             width,

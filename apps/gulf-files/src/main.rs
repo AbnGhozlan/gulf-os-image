@@ -247,8 +247,9 @@ where
     hdr.append(&close_x);
 
     let desc = if paths.len() == 1 {
-        let name = paths[0]
-            .file_name()
+        let name = paths
+            .first()
+            .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("this item");
         format!(
@@ -423,6 +424,19 @@ where
     card
 }
 
+fn select_active_pane<T: Clone>(
+    left: &Option<T>,
+    right: &Option<T>,
+    dual_enabled: bool,
+    active_idx: usize,
+) -> Option<T> {
+    if dual_enabled && active_idx == 1 {
+        right.clone().or_else(|| left.clone())
+    } else {
+        left.clone().or_else(|| right.clone())
+    }
+}
+
 fn is_text_input_focused(win: &ApplicationWindow) -> bool {
     let Some(focus) = gtk4::prelude::GtkWindowExt::focus(win) else {
         return false;
@@ -578,7 +592,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     {
         let watch_c = watch_id.clone();
         win.connect_close_request(move |_| {
-            if let Some(id) = watch_c.borrow_mut().take() {
+            let taken = { watch_c.borrow_mut().take() };
+            if let Some(id) = taken {
                 id.remove();
             }
             glib::Propagation::Proceed
@@ -827,12 +842,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let r = right_slot.clone();
         let idx = active_pane_idx.clone();
         let dual = dual_pane_enabled.clone();
-        Rc::new(move || -> FilePane {
-            if dual.get() && idx.get() == 1 {
-                r.borrow().clone().unwrap()
-            } else {
-                l.borrow().clone().unwrap()
-            }
+        Rc::new(move || -> Option<FilePane> {
+            let left_guard = l.borrow();
+            let right_guard = r.borrow();
+            select_active_pane(&left_guard, &right_guard, dual.get(), idx.get())
         })
     };
 
@@ -859,7 +872,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             crumbs.set_visible(!edit);
             entry.set_visible(edit);
             if edit {
-                entry.set_text(&ap().location().display_input());
+                if let Some(pane) = ap() {
+                    entry.set_text(&pane.location().display_input());
+                }
                 entry.grab_focus();
                 entry.select_region(0, -1);
             }
@@ -905,10 +920,12 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let r = right_slot.clone();
         let rtc = refresh_tag_counts.clone();
         Rc::new(move || {
-            if let Some(p) = l.borrow().as_ref() {
+            let lp = { l.borrow().clone() };
+            let rp = { r.borrow().clone() };
+            if let Some(p) = lp {
                 p.refresh();
             }
-            if let Some(p) = r.borrow().as_ref() {
+            if let Some(p) = rp {
                 p.refresh();
             }
             rtc();
@@ -935,7 +952,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let idx_c = active_pane_idx.clone();
 
         Rc::new(move || {
-            let pane = active_p();
+            let Some(pane) = active_p() else {
+                return;
+            };
             let loc = pane.location();
             back_c.set_sensitive(pane.can_go_back());
             fwd_c.set_sensitive(pane.can_go_forward());
@@ -951,7 +970,11 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
             let jump_cb: Rc<dyn Fn(PaneLocation)> = {
                 let ap = active_p.clone();
-                Rc::new(move |target| ap().navigate_to(target))
+                Rc::new(move |target| {
+                    if let Some(p) = ap() {
+                        p.navigate_to(target);
+                    }
+                })
             };
             rebuild_header_breadcrumbs(&crumbs, &loc, &jump_cb);
 
@@ -1077,7 +1100,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let sync_c = sync_header.clone();
         let undo_c = run_undo_organize.clone();
         Rc::new(move || {
-            let Some(dir) = active_p().current_dir() else {
+            let Some(dir) = active_p().and_then(|p| p.current_dir()) else {
                 toast_c.show_error("Open a folder to organize files.");
                 return;
             };
@@ -1244,7 +1267,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
         Rc::new(move || {
-            let Some(dir) = active_p().current_dir() else {
+            let Some(dir) = active_p().and_then(|p| p.current_dir()) else {
                 toast_c.show_error("Open a folder to create a new subfolder.");
                 return;
             };
@@ -1327,7 +1350,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let tags_c = tag_store.clone();
         let xfer_c = transfers.clone();
         Rc::new(move || {
-            let Some(dest_dir) = active_p().current_dir() else {
+            let Some(dest_dir) = active_p().and_then(|p| p.current_dir()) else {
                 toast_c.show_error("Open a folder to paste items.");
                 return;
             };
@@ -1393,19 +1416,22 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let ql_c = open_quick_look.clone();
         let toast_c = toast.clone();
         Rc::new(move |raw: String| {
+            let Some(pane) = active_p() else {
+                return;
+            };
             let resolved = {
                 let store = aliases_c.borrow();
                 resolve_input(&raw, &home_dir(), &store)
             };
             match resolved {
-                Some(ResolvedLocation::Recent) => active_p().navigate_to(PaneLocation::Recent),
+                Some(ResolvedLocation::Recent) => pane.navigate_to(PaneLocation::Recent),
                 Some(ResolvedLocation::Trash) => {
                     let _ = ensure_trash_dirs_in(&trash_root());
-                    active_p().navigate_to(PaneLocation::Trash);
+                    pane.navigate_to(PaneLocation::Trash);
                 }
-                Some(ResolvedLocation::Tag(tag)) => active_p().navigate_to(PaneLocation::Tag(tag)),
+                Some(ResolvedLocation::Tag(tag)) => pane.navigate_to(PaneLocation::Tag(tag)),
                 Some(ResolvedLocation::Path(p)) if p.is_dir() => {
-                    active_p().navigate_to(PaneLocation::Directory(p));
+                    pane.navigate_to(PaneLocation::Directory(p));
                 }
                 Some(ResolvedLocation::Path(p)) if p.is_file() => ql_c(p),
                 _ => toast_c.show_error("Folder or @alias not found."),
@@ -1601,8 +1627,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 }
             }
             PaneAction::OpenContainingFolder(file_path) => {
-                if let Some(parent) = file_path.parent().map(Path::to_path_buf) {
-                    let pane = active_p();
+                if let (Some(parent), Some(pane)) =
+                    (file_path.parent().map(Path::to_path_buf), active_p())
+                {
                     pane.navigate_to(PaneLocation::Directory(parent));
                     pane.select_single_path(&file_path);
                 }
@@ -1684,6 +1711,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     paned.set_start_child(Some(left_pane.widget()));
     paned.set_end_child(None::<&GtkBox>);
 
+    // Now that both pane slots are wired, populate initial left pane entries cleanly.
+    left_pane.refresh();
+
     // Populate Sidebar Places (auto-ensuring standard directories & Trash exist on click)
     for (label, icon, badge, loc) in places {
         let btn = gulf_ui::sidebar_nav_button(icon, badge, label);
@@ -1699,7 +1729,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 }
                 PaneLocation::Recent | PaneLocation::Tag(_) => {}
             }
-            active_p().navigate_to(target.clone());
+            if let Some(pane) = active_p() {
+                pane.navigate_to(target.clone());
+            }
         });
         nav_box.append(&btn);
         place_buttons.borrow_mut().push((loc, btn));
@@ -1736,7 +1768,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
         let active_p = active_pane.clone();
         btn.connect_clicked(move |_| {
-            active_p().navigate_to(PaneLocation::Tag(tag));
+            if let Some(pane) = active_p() {
+                pane.navigate_to(PaneLocation::Tag(tag));
+            }
         });
         nav_box.append(&btn);
         tag_buttons.borrow_mut().push((tag, btn, count_pill));
@@ -1756,7 +1790,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let s_slot = shelf_slot.clone();
             let xfer_c = transfers.clone();
             Rc::new(move |paths| {
-                let Some(dest) = active_p().current_dir() else {
+                let Some(dest) = active_p().and_then(|p| p.current_dir()) else {
                     toast_c.show_error("Open a folder to move shelf items here.");
                     return;
                 };
@@ -1773,7 +1807,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                             }
                             let _ = store.save();
                         }
-                        if let Some(sh) = s_done.borrow().as_ref() {
+                        let sh_opt = { s_done.borrow().clone() };
+                        if let Some(sh) = sh_opt {
                             sh.clear();
                         }
                         r();
@@ -1795,7 +1830,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let s_slot = shelf_slot.clone();
             let xfer_c = transfers.clone();
             Rc::new(move |paths| {
-                let Some(dest) = active_p().current_dir() else {
+                let Some(dest) = active_p().and_then(|p| p.current_dir()) else {
                     toast_c.show_error("Open a folder to copy shelf items here.");
                     return;
                 };
@@ -1804,7 +1839,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let s_done = s_slot.clone();
                 xfer_c.start_copy(paths, dest, move |snap| {
                     if snap.status == TransferStatus::Done {
-                        if let Some(sh) = s_done.borrow().as_ref() {
+                        let sh_opt = { s_done.borrow().clone() };
+                        if let Some(sh) = sh_opt {
                             sh.clear();
                         }
                         r();
@@ -1828,7 +1864,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let s_slot = shelf_slot.clone();
             let xfer_c = transfers.clone();
             Rc::new(move |paths, use_zip| {
-                let Some(dest) = active_p().current_dir() else {
+                let Some(dest) = active_p().and_then(|p| p.current_dir()) else {
                     toast_c.show_error("Open a folder to save the archive.");
                     return;
                 };
@@ -1837,7 +1873,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let s_done = s_slot.clone();
                 xfer_c.start_archive(paths, dest, "shelf-archive", use_zip, move |snap| {
                     if snap.status == TransferStatus::Done {
-                        if let Some(sh) = s_done.borrow().as_ref() {
+                        let sh_opt = { s_done.borrow().clone() };
+                        if let Some(sh) = sh_opt {
                             sh.clear();
                         }
                         r();
@@ -1878,15 +1915,27 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     // Header button wiring
     {
         let ap = active_pane.clone();
-        back_btn.connect_clicked(move |_| ap().go_back());
+        back_btn.connect_clicked(move |_| {
+            if let Some(p) = ap() {
+                p.go_back();
+            }
+        });
     }
     {
         let ap = active_pane.clone();
-        fwd_btn.connect_clicked(move |_| ap().go_forward());
+        fwd_btn.connect_clicked(move |_| {
+            if let Some(p) = ap() {
+                p.go_forward();
+            }
+        });
     }
     {
         let ap = active_pane.clone();
-        up_btn.connect_clicked(move |_| ap().go_up());
+        up_btn.connect_clicked(move |_| {
+            if let Some(p) = ap() {
+                p.go_up();
+            }
+        });
     }
     {
         let fe = filter_entry.clone();
@@ -1899,14 +1948,18 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 fe.grab_focus();
             } else {
                 fe.set_text("");
-                ap().set_filter("");
+                if let Some(p) = ap() {
+                    p.set_filter("");
+                }
             }
         });
     }
     {
         let ap = active_pane.clone();
         filter_entry.connect_changed(move |entry| {
-            ap().set_filter(&entry.text());
+            if let Some(p) = ap() {
+                p.set_filter(&entry.text());
+            }
         });
     }
     {
@@ -1917,16 +1970,20 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let ap = active_pane.clone();
         let sync_c = sync_header.clone();
         grid_view_btn.connect_clicked(move |_| {
-            ap().set_view_mode(ViewMode::Grid);
-            sync_c();
+            if let Some(p) = ap() {
+                p.set_view_mode(ViewMode::Grid);
+                sync_c();
+            }
         });
     }
     {
         let ap = active_pane.clone();
         let sync_c = sync_header.clone();
         list_view_btn.connect_clicked(move |_| {
-            ap().set_view_mode(ViewMode::List);
-            sync_c();
+            if let Some(p) = ap() {
+                p.set_view_mode(ViewMode::List);
+                sync_c();
+            }
         });
     }
 
@@ -1941,11 +1998,15 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let undo_c = run_undo_organize.clone();
 
         overflow_btn.connect_clicked(move |btn| {
-            if let Some(old) = pop_slot.borrow_mut().take() {
+            let old_pop = { pop_slot.borrow_mut().take() };
+            if let Some(old) = old_pop {
                 old.popdown();
                 old.unparent();
                 return;
             }
+            let Some(cur_pane) = ap() else {
+                return;
+            };
             let pop = Popover::new();
             pop.add_css_class("context-popover");
             pop.set_has_arrow(false);
@@ -2000,7 +2061,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
             box_v.append(&new_dir_item);
 
-            let hidden_txt = if ap().show_hidden() {
+            let hidden_txt = if cur_pane.show_hidden() {
                 "✓  Show Hidden  (Ctrl+H)"
             } else {
                 "Show Hidden  (Ctrl+H)"
@@ -2012,9 +2073,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let sc = sync_c.clone();
                 hidden_item.connect_clicked(move |_| {
                     pop_c.popdown();
-                    let p = ap_c();
-                    p.set_show_hidden(!p.show_hidden());
-                    sc();
+                    if let Some(p) = ap_c() {
+                        p.set_show_hidden(!p.show_hidden());
+                        sc();
+                    }
                 });
             }
             box_v.append(&hidden_item);
@@ -2027,7 +2089,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             sort_hdr.set_margin_top(2);
             box_v.append(&sort_hdr);
 
-            let (active_col, active_dir) = ap().sort_state();
+            let (active_col, active_dir) = cur_pane.sort_state();
             for col in SortColumn::ALL {
                 let text = if col == active_col {
                     format!("{}  {}", col.label(), active_dir.arrow())
@@ -2039,7 +2101,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let ap_c = ap.clone();
                 item.connect_clicked(move |_| {
                     pop_c.popdown();
-                    ap_c().toggle_sort(col);
+                    if let Some(p) = ap_c() {
+                        p.toggle_sort(col);
+                    }
                 });
                 box_v.append(&item);
             }
@@ -2109,15 +2173,19 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     set_edit(false);
                     return glib::Propagation::Stop;
                 }
-                if ap().is_path_entry_focused() {
-                    ap().set_path_edit_mode(false);
-                    return glib::Propagation::Stop;
+                if let Some(p) = ap() {
+                    if p.is_path_entry_focused() {
+                        p.set_path_edit_mode(false);
+                        return glib::Propagation::Stop;
+                    }
                 }
                 if WidgetExt::is_visible(&fe) {
                     fe.set_text("");
                     fe.set_visible(false);
                     gulf_ui::set_css_flag(&ft, "active", false);
-                    ap().set_filter("");
+                    if let Some(p) = ap() {
+                        p.set_filter("");
+                    }
                     return glib::Propagation::Stop;
                 }
                 return glib::Propagation::Proceed;
@@ -2154,32 +2222,35 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 return glib::Propagation::Proceed;
             }
 
+            let Some(pane) = ap() else {
+                return glib::Propagation::Proceed;
+            };
+
             if key == gdk::Key::BackSpace {
-                let p = ap();
-                if p.can_go_back() {
-                    p.go_back();
-                } else if p.can_go_up() {
-                    p.go_up();
+                if pane.can_go_back() {
+                    pane.go_back();
+                } else if pane.can_go_up() {
+                    pane.go_up();
                 }
                 return glib::Propagation::Stop;
             }
 
             if ctrl && (key == gdk::Key::a || key == gdk::Key::A) {
-                ap().select_all();
+                pane.select_all();
                 return glib::Propagation::Stop;
             }
 
             if alt && (key == gdk::Key::Return || key == gdk::Key::KP_Enter) {
-                if let Some(entry) = ap().selected_entry() {
+                if let Some(entry) = pane.selected_entry() {
                     props(entry.path);
-                } else if let Some(dir) = ap().current_dir() {
+                } else if let Some(dir) = pane.current_dir() {
                     props(dir);
                 }
                 return glib::Propagation::Stop;
             }
 
             if key == gdk::Key::space {
-                if let Some(entry) = ap().selected_entry() {
+                if let Some(entry) = pane.selected_entry() {
                     if entry.trash_name.is_none() {
                         ql(entry.path);
                         return glib::Propagation::Stop;
@@ -2188,7 +2259,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if key == gdk::Key::F2 {
-                if let Some(entry) = ap().selected_entry() {
+                if let Some(entry) = pane.selected_entry() {
                     if entry.trash_name.is_none() {
                         ren(entry.path);
                         return glib::Propagation::Stop;
@@ -2203,8 +2274,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if key == gdk::Key::Delete {
-                let paths = ap().selected_paths();
-                if !paths.is_empty() && ap().current_dir().is_some() {
+                let paths = pane.selected_paths();
+                if !paths.is_empty() && pane.current_dir().is_some() {
                     if shift {
                         del_perm(paths);
                     } else {
@@ -2233,20 +2304,20 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
-                ap().activate_selected();
+                pane.activate_selected();
                 return glib::Propagation::Stop;
             }
 
             if alt && key == gdk::Key::Left {
-                ap().go_back();
+                pane.go_back();
                 return glib::Propagation::Stop;
             }
             if alt && key == gdk::Key::Right {
-                ap().go_forward();
+                pane.go_forward();
                 return glib::Propagation::Stop;
             }
             if alt && key == gdk::Key::Up {
-                ap().go_up();
+                pane.go_up();
                 return glib::Propagation::Stop;
             }
 
@@ -2256,16 +2327,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if ctrl && (key == gdk::Key::h || key == gdk::Key::H) {
-                let p = ap();
-                p.set_show_hidden(!p.show_hidden());
+                pane.set_show_hidden(!pane.show_hidden());
                 sync_c();
                 return glib::Propagation::Stop;
             }
 
             if ctrl && (key == gdk::Key::b || key == gdk::Key::B) {
-                let paths = ap().selected_paths();
+                let paths = pane.selected_paths();
                 if !paths.is_empty() {
-                    if let Some(sh) = shelf_c.borrow().as_ref() {
+                    let sh_opt = { shelf_c.borrow().clone() };
+                    if let Some(sh) = sh_opt {
                         let added = sh.pin_paths(&paths);
                         if added > 0 {
                             toast_c.show(&format!("Pinned {} to Drop Shelf", added));
@@ -2278,7 +2349,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if ctrl && (key == gdk::Key::c || key == gdk::Key::C) {
-                let paths = ap().selected_paths();
+                let paths = pane.selected_paths();
                 if !paths.is_empty() {
                     let n = paths.len();
                     *clip_c.borrow_mut() = Some(ClipboardOp::Copy(paths));
@@ -2288,7 +2359,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if ctrl && (key == gdk::Key::x || key == gdk::Key::X) {
-                let paths = ap().selected_paths();
+                let paths = pane.selected_paths();
                 if !paths.is_empty() {
                     let n = paths.len();
                     *clip_c.borrow_mut() = Some(ClipboardOp::Cut(paths));
@@ -2348,7 +2419,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
                         let ap_d = ap.clone();
                         btn.connect_clicked(move |_| {
-                            ap_d().navigate_to(PaneLocation::Directory(path.clone()));
+                            if let Some(pane) = ap_d() {
+                                pane.navigate_to(PaneLocation::Directory(path.clone()));
+                            }
                         });
                         drives_c.append(&btn);
                     }
@@ -2386,5 +2459,30 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_active_pane_never_panics_before_slots_are_populated() {
+        // Reproduces the exact startup condition where a callback fires before
+        // `left_slot` / `right_slot` are assigned: must return `None` cleanly.
+        let empty_left: Option<&str> = None;
+        let empty_right: Option<&str> = None;
+        assert_eq!(select_active_pane(&empty_left, &empty_right, false, 0), None);
+        assert_eq!(select_active_pane(&empty_left, &empty_right, true, 1), None);
+
+        // Partial and full initialization across single-pane and dual-pane modes.
+        let left = Some("left");
+        let right = Some("right");
+        assert_eq!(select_active_pane(&left, &empty_right, false, 0), Some("left"));
+        assert_eq!(select_active_pane(&left, &empty_right, true, 1), Some("left"));
+        assert_eq!(select_active_pane(&empty_left, &right, false, 0), Some("right"));
+        assert_eq!(select_active_pane(&left, &right, false, 1), Some("left"));
+        assert_eq!(select_active_pane(&left, &right, true, 0), Some("left"));
+        assert_eq!(select_active_pane(&left, &right, true, 1), Some("right"));
     }
 }

@@ -65,7 +65,8 @@ impl ToastController {
                 pill_c.set_visible(false);
                 pill_c.set_can_target(false);
                 btn_c.set_visible(false);
-                if let Some(cb) = cb_c.borrow_mut().take() {
+                let cb_opt = { cb_c.borrow_mut().take() };
+                if let Some(cb) = cb_opt {
                     cb();
                 }
             });

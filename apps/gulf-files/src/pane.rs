@@ -592,7 +592,8 @@ impl FilePane {
             });
         }
 
-        pane.refresh();
+        // Initialize column header labels without firing callbacks before parent slots are wired.
+        pane.update_sort_headers();
         pane
     }
 
@@ -822,7 +823,8 @@ impl FilePane {
     }
 
     fn close_active_popover(&self) {
-        if let Some(pop) = self.state.borrow_mut().active_popover.take() {
+        let old_pop = { self.state.borrow_mut().active_popover.take() };
+        if let Some(pop) = old_pop {
             pop.popdown();
             pop.unparent();
         }
@@ -1437,7 +1439,8 @@ impl FilePane {
         let action_rc = Rc::new(RefCell::new(Some(action)));
         btn.connect_clicked(move |_| {
             pop_c.popdown();
-            if let Some(act) = action_rc.borrow_mut().take() {
+            let act_opt = { action_rc.borrow_mut().take() };
+            if let Some(act) = act_opt {
                 cb(act);
             }
         });

@@ -132,19 +132,24 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 pub fn parse_iso8601_unix(raw: &str) -> Option<u64> {
     let s = raw.trim();
-    if s.len() < 19 {
+    if s.len() < 19 || !s.is_ascii() {
         return None;
     }
     let b = s.as_bytes();
-    if b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') || b[13] != b':' || b[16] != b':' {
+    if b.get(4) != Some(&b'-')
+        || b.get(7) != Some(&b'-')
+        || !matches!(b.get(10), Some(b'T' | b' '))
+        || b.get(13) != Some(&b':')
+        || b.get(16) != Some(&b':')
+    {
         return None;
     }
-    let year: i64 = s[0..4].parse().ok()?;
-    let month: u32 = s[5..7].parse().ok()?;
-    let day: u32 = s[8..10].parse().ok()?;
-    let hour: i64 = s[11..13].parse().ok()?;
-    let min: i64 = s[14..16].parse().ok()?;
-    let sec: i64 = s[17..19].parse().ok()?;
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
 
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
@@ -161,18 +166,24 @@ pub fn parse_iso8601_unix(raw: &str) -> Option<u64> {
     }
 
     let mut offset_secs = 0i64;
-    let tail = &s[19..];
+    let tail = s.get(19..).unwrap_or("");
     if let Some(pos) = tail.find(['+', '-']) {
-        let sign = if tail.as_bytes()[pos] == b'-' { -1i64 } else { 1i64 };
-        let tz = &tail[pos + 1..];
-        let tz_parts: Vec<&str> = tz.split(':').collect();
-        if tz_parts.len() >= 2 {
-            if let (Ok(th), Ok(tm)) = (tz_parts[0].parse::<i64>(), tz_parts[1].parse::<i64>()) {
+        let sign = if tail.as_bytes().get(pos) == Some(&b'-') {
+            -1i64
+        } else {
+            1i64
+        };
+        let tz = tail.get(pos + 1..).unwrap_or("");
+        let mut tz_parts = tz.split(':');
+        if let (Some(h_part), Some(m_part)) = (tz_parts.next(), tz_parts.next()) {
+            if let (Ok(th), Ok(tm)) = (h_part.parse::<i64>(), m_part.parse::<i64>()) {
                 offset_secs = sign * (th * 3600 + tm * 60);
             }
         } else if tz.len() == 4 {
-            if let (Ok(th), Ok(tm)) = (tz[0..2].parse::<i64>(), tz[2..4].parse::<i64>()) {
-                offset_secs = sign * (th * 3600 + tm * 60);
+            if let (Some(h_str), Some(m_str)) = (tz.get(0..2), tz.get(2..4)) {
+                if let (Ok(th), Ok(tm)) = (h_str.parse::<i64>(), m_str.parse::<i64>()) {
+                    offset_secs = sign * (th * 3600 + tm * 60);
+                }
             }
         }
     }
@@ -184,22 +195,30 @@ pub fn parse_iso8601_unix(raw: &str) -> Option<u64> {
 
 fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let needle = format!("{}=\"", attr);
-    let start = tag.find(&needle)? + needle.len();
-    let rest = &tag[start..];
+    let start = tag.find(&needle)?.checked_add(needle.len())?;
+    let rest = tag.get(start..)?;
     let end = rest.find('"')?;
-    Some(&rest[..end])
+    rest.get(..end)
 }
 
 /// Parses `<bookmark href="file://..." modified="..." visited="..." added="...">` entries from XBEL XML.
 pub fn parse_xbel_bookmarks(xml: &str) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    while let Some(rel) = xml[cursor..].find("<bookmark ") {
-        let tag_start = cursor + rel;
-        let Some(tag_end_rel) = xml[tag_start..].find('>') else {
+    while let Some(slice) = xml.get(cursor..) {
+        let Some(rel) = slice.find("<bookmark ") else {
             break;
         };
-        let tag = &xml[tag_start..tag_start + tag_end_rel + 1];
+        let tag_start = cursor + rel;
+        let Some(after_start) = xml.get(tag_start..) else {
+            break;
+        };
+        let Some(tag_end_rel) = after_start.find('>') else {
+            break;
+        };
+        let Some(tag) = xml.get(tag_start..tag_start + tag_end_rel + 1) else {
+            break;
+        };
         cursor = tag_start + tag_end_rel + 1;
 
         let Some(href) = extract_xml_attr(tag, "href") else {
@@ -433,6 +452,9 @@ mod tests {
         assert_eq!(parsed[0].1, parse_iso8601_unix("2027-01-02T13:00:00Z").unwrap());
         assert_eq!(parsed[1].0, PathBuf::from("/home/user/Documents/تقرير.txt"));
         assert_eq!(parsed[1].1, parse_iso8601_unix("2027-01-01T06:00:00Z").unwrap());
+        // Non-ASCII malformed timestamps must never panic on UTF-8 char boundaries.
+        assert_eq!(parse_iso8601_unix("٠٠٠٠-01-01T00:00:00Z"), None);
+        assert_eq!(parse_iso8601_unix("2027-01-01T00:00:00+٠٠٠٠"), None);
     }
 
     #[test]
