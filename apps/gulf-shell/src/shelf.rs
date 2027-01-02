@@ -97,7 +97,7 @@ impl BottomShelf {
         window.set_anchor(Edge::Bottom, true);
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
-        window.set_exclusive_zone(52);
+        window.set_exclusive_zone(96);
         window.set_margin(Edge::Bottom, 8);
         window.set_margin(Edge::Left, 12);
         window.set_margin(Edge::Right, 12);
@@ -107,42 +107,70 @@ impl BottomShelf {
         root.set_hexpand(true);
 
         // ====================================================================
-        // Left: 2 separate pills (⌘ Shortcuts + ✦ Gulf AI with perched Companion)
+        // Center: Single Unified Dock Bar
+        // [ ✦ Gulf AI ] [ ⌘ Shortcuts ] | [ + ] [ Pinned & Running Apps... ]
+        // with perched 2D Companion aligned neatly above Gulf AI
         // ====================================================================
-        let left_box = GtkBox::new(Orientation::Horizontal, 8);
-        left_box.set_valign(Align::End);
-
-        let shortcuts_btn = Button::with_label("⌘ Shortcuts");
-        shortcuts_btn.set_widget_name("shortcuts-pill");
-        shortcuts_btn.set_valign(Align::End);
-        shortcuts_btn.set_tooltip_text(Some("Quick Shortcuts & Actions"));
-        {
-            let toggle = on_toggle.clone();
-            shortcuts_btn.connect_clicked(move |_| toggle(OverlayKind::Shortcuts));
-        }
+        let dock_pill = GtkBox::new(Orientation::Horizontal, 10);
+        dock_pill.set_widget_name("dock-pill");
+        dock_pill.set_valign(Align::End);
 
         let ai_btn = Button::with_label("✦ Gulf AI");
         ai_btn.set_widget_name("gulf-ai-pill");
-        ai_btn.set_valign(Align::End);
+        ai_btn.add_css_class("dock-pill-btn");
+        ai_btn.set_valign(Align::Center);
         ai_btn.set_tooltip_text(Some("Gulf AI (Mod+Ctrl+Space) • FollowAlong (Mod+Shift+A)"));
         {
             let toggle = on_toggle.clone();
             ai_btn.connect_clicked(move |_| toggle(OverlayKind::Ai));
         }
 
-        // Perched 2D RPG Companion sitting directly above/on the left edge of ✦ Gulf AI
-        let ai_overlay = Overlay::new();
-        ai_overlay.set_valign(Align::End);
+        let shortcuts_btn = Button::with_label("⌘ Shortcuts");
+        shortcuts_btn.set_widget_name("shortcuts-pill");
+        shortcuts_btn.add_css_class("dock-pill-btn");
+        shortcuts_btn.set_valign(Align::Center);
+        shortcuts_btn.set_tooltip_text(Some("Quick Shortcuts & Actions"));
+        {
+            let toggle = on_toggle.clone();
+            shortcuts_btn.connect_clicked(move |_| toggle(OverlayKind::Shortcuts));
+        }
 
-        let ai_base_col = GtkBox::new(Orientation::Vertical, 0);
-        ai_base_col.set_valign(Align::End);
+        let sep = Separator::new(Orientation::Vertical);
+        sep.add_css_class("dock-separator");
+        sep.set_valign(Align::Center);
+        sep.set_size_request(1, 26);
+
+        let launcher_btn = Button::with_label("+");
+        launcher_btn.add_css_class("dock-launcher-btn");
+        launcher_btn.set_valign(Align::Center);
+        launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
+        {
+            let toggle = on_toggle.clone();
+            launcher_btn.connect_clicked(move |_| toggle(OverlayKind::Launcher));
+        }
+
+        let dock_items_box = GtkBox::new(Orientation::Horizontal, 8);
+        dock_items_box.set_valign(Align::Center);
+
+        dock_pill.append(&ai_btn);
+        dock_pill.append(&shortcuts_btn);
+        dock_pill.append(&sep);
+        dock_pill.append(&launcher_btn);
+        dock_pill.append(&dock_items_box);
+
+        // Perched 2D RPG Companion sitting cleanly above the Gulf AI segment
+        let dock_overlay = Overlay::new();
+        dock_overlay.set_valign(Align::End);
+
+        let dock_base_col = GtkBox::new(Orientation::Vertical, 0);
+        dock_base_col.set_valign(Align::End);
 
         let companion_headroom = GtkBox::new(Orientation::Vertical, 0);
-        companion_headroom.set_size_request(1, 36);
+        companion_headroom.set_size_request(1, 34);
         companion_headroom.set_visible(companion_state.is_visible());
 
-        ai_base_col.append(&companion_headroom);
-        ai_base_col.append(&ai_btn);
+        dock_base_col.append(&companion_headroom);
+        dock_base_col.append(&dock_pill);
 
         let companion_area = DrawingArea::new();
         companion_area.set_content_width(42);
@@ -160,7 +188,7 @@ impl BottomShelf {
         companion_box.add_css_class("companion-perch-box");
         companion_box.set_halign(Align::Start);
         companion_box.set_valign(Align::Start);
-        companion_box.set_margin_start(6);
+        companion_box.set_margin_start(18);
         companion_box.set_visible(companion_state.is_visible());
         companion_box.append(&companion_area);
         {
@@ -213,39 +241,8 @@ impl BottomShelf {
             on_quick_timer.clone(),
         );
 
-        ai_overlay.set_child(Some(&ai_base_col));
-        ai_overlay.add_overlay(&companion_box);
-
-        left_box.append(&shortcuts_btn);
-        left_box.append(&ai_overlay);
-
-        // ====================================================================
-        // Center: 1 floating Dock pill (Launcher | Pinned Apps + Running Apps)
-        // ====================================================================
-        let dock_pill = GtkBox::new(Orientation::Horizontal, 6);
-        dock_pill.set_widget_name("dock-pill");
-        dock_pill.set_valign(Align::End);
-
-        let launcher_btn = Button::with_label("✦");
-        launcher_btn.add_css_class("dock-launcher-btn");
-        launcher_btn.set_valign(Align::Center);
-        launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
-        {
-            let toggle = on_toggle.clone();
-            launcher_btn.connect_clicked(move |_| toggle(OverlayKind::Launcher));
-        }
-
-        let sep = Separator::new(Orientation::Vertical);
-        sep.add_css_class("dock-separator");
-        sep.set_valign(Align::Center);
-        sep.set_size_request(1, 18);
-
-        let dock_items_box = GtkBox::new(Orientation::Horizontal, 6);
-        dock_items_box.set_valign(Align::Center);
-
-        dock_pill.append(&launcher_btn);
-        dock_pill.append(&sep);
-        dock_pill.append(&dock_items_box);
+        dock_overlay.set_child(Some(&dock_base_col));
+        dock_overlay.add_overlay(&companion_box);
 
         // ====================================================================
         // Right: 1 floating Status Pill (Network, Battery, EN/AR, Clock)
@@ -305,8 +302,8 @@ impl BottomShelf {
         status_pill.append(&lang_btn);
         status_pill.append(&clock_btn);
 
-        root.set_start_widget(Some(&left_box));
-        root.set_center_widget(Some(&dock_pill));
+        root.set_start_widget(None::<&GtkBox>);
+        root.set_center_widget(Some(&dock_overlay));
         root.set_end_widget(Some(&status_pill));
 
         window.set_child(Some(&root));
@@ -329,7 +326,7 @@ impl BottomShelf {
             desktop_entries,
             last_windows: Rc::new(RefCell::new(Vec::new())),
             clock_24h: Rc::new(Cell::new(true)),
-            dock_icon_size: Rc::new(Cell::new(24)),
+            dock_icon_size: Rc::new(Cell::new(36)),
         };
 
         // Language click switches Niri layout, updates badge, and triggers companion speech bubble
@@ -472,9 +469,9 @@ impl BottomShelf {
         self.refresh_clock();
 
         let (icon_px, zone) = match cfg.dock_size.as_str() {
-            "compact" => (20, 46),
-            "large" => (30, 62),
-            _ => (24, 52),
+            "compact" => (30, 86),
+            "large" => (42, 104),
+            _ => (36, 96),
         };
         self.window.set_exclusive_zone(zone);
         if self.dock_icon_size.get() != icon_px {

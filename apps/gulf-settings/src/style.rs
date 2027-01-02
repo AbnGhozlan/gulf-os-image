@@ -92,7 +92,7 @@ entry.icon-entry {
     font-weight: 700;
     letter-spacing: 0.8px;
     color: #475569;
-    padding: 10px 10px 4px 10px;
+    padding: 8px 10px 2px 10px;
 }
 
 button.nav-item {
@@ -100,10 +100,10 @@ button.nav-item {
     background-image: none;
     box-shadow: none;
     border: 1px solid transparent;
-    border-radius: 12px;
+    border-radius: 11px;
     color: #0f172a;
-    padding: 7px 10px;
-    min-height: 46px;
+    padding: 5px 10px;
+    min-height: 40px;
     font-size: 13px;
     font-weight: 500;
 }
@@ -125,9 +125,9 @@ button.nav-item.active {
 }
 
 .nav-icon-badge {
-    min-width: 32px;
-    min-height: 32px;
-    border-radius: 10px;
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 9px;
 }
 
 .nav-badge-teal {
@@ -399,9 +399,53 @@ expander.advanced-expander > title:hover {
 }
 
 .badge-reboot {
-    background-color: rgba(220, 38, 38, 0.12);
+    background-color: rgba(220, 38, 38, 0.14);
     color: #991b1b;
     border: 1px solid rgba(220, 38, 38, 0.36);
+}
+
+button.danger-btn .badge-reboot {
+    background-color: rgba(220, 38, 38, 0.86);
+    color: #ffffff;
+    border-color: transparent;
+}
+
+button.danger-btn:hover .badge-reboot {
+    background-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.35);
+}
+
+/* ── SpinButton (ensure +/- remain visible on frosted glass) ────────── */
+
+spinbutton {
+    background-color: rgba(255, 255, 255, 0.80);
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    border-radius: 10px;
+    color: #0f172a;
+}
+
+spinbutton > text {
+    background-color: transparent;
+    color: #0f172a;
+}
+
+spinbutton > button {
+    background-color: rgba(15, 23, 42, 0.06);
+    background-image: none;
+    color: #0f172a;
+    border: none;
+    border-left: 1px solid rgba(15, 23, 42, 0.10);
+    min-width: 26px;
+}
+
+spinbutton > button:hover {
+    background-color: rgba(15, 23, 42, 0.12);
+}
+
+spinbutton > button:disabled {
+    background-color: rgba(15, 23, 42, 0.04);
+    color: #64748b;
 }
 
 .ram-lock-badge {
@@ -1178,9 +1222,34 @@ button.danger-btn {{
     color: #fecaca;
     border-color: rgba(248, 113, 113, 0.45);
 }}
+button.danger-btn .badge-reboot {{
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.28);
+}}
 button.danger-btn:hover {{
     background-color: #dc2626;
     color: #ffffff;
+}}
+spinbutton {{
+    background-color: rgba(15, 23, 42, 0.72);
+    border-color: {border};
+    color: #f8fafc;
+}}
+spinbutton > text {{
+    color: #f8fafc;
+}}
+spinbutton > button {{
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #f8fafc;
+    border-left-color: {border};
+}}
+spinbutton > button:hover {{
+    background-color: rgba(255, 255, 255, 0.16);
+}}
+spinbutton > button:disabled {{
+    background-color: rgba(255, 255, 255, 0.04);
+    color: #94a3b8;
 }}
 window.modal-window {{
     background-color: #121a24;

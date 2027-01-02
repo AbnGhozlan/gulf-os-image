@@ -167,9 +167,11 @@ fn render_mode_cards(
         apps_row.append(&apps_entry);
         card.append(&apps_row);
 
-        // Bottom controls: DND + Focus Timer + Optional Brightness
-        let opts_row = GtkBox::new(Orientation::Horizontal, 16);
-        opts_row.set_valign(Align::Center);
+        // Bottom controls arranged in two clean rows so Brightness slider stays wide
+        let opts_col = GtkBox::new(Orientation::Vertical, 8);
+
+        let top_opts_row = GtkBox::new(Orientation::Horizontal, 18);
+        top_opts_row.set_valign(Align::Center);
 
         // DND toggle
         let dnd_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -184,7 +186,7 @@ fn render_mode_cards(
             &dnd_box,
             "Do Not Disturb",
             "Silences desktop notifications automatically while this mode is active.\nApplies when launching this mode.",
-    );
+        );
 
         // Focus Timer
         let focus_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -201,10 +203,13 @@ fn render_mode_cards(
             &focus_box,
             "Focus Timer",
             "Starts a countdown timer in minutes upon entering this mode (0 disables it).\nUseful for Pomodoro work sprints.",
-    );
+        );
 
-        // Brightness override
-        let bright_box = GtkBox::new(Orientation::Horizontal, 6);
+        top_opts_row.append(&dnd_box);
+        top_opts_row.append(&focus_box);
+
+        // Brightness override (explicit min width + hexpand so track never collapses)
+        let bright_box = GtkBox::new(Orientation::Horizontal, 8);
         bright_box.set_valign(Align::Center);
         bright_box.set_hexpand(true);
         let bright_lbl = Label::new(Some("Brightness"));
@@ -222,6 +227,7 @@ fn render_mode_cards(
         let bright_scale = Scale::new(Orientation::Horizontal, Some(&bright_adj));
         bright_scale.set_draw_value(true);
         bright_scale.set_value_pos(gtk::PositionType::Right);
+        bright_scale.set_size_request(120, -1);
         bright_scale.set_hexpand(true);
         bright_scale.set_digits(0);
         bright_scale.set_sensitive(mode.brightness.is_some());
@@ -237,10 +243,9 @@ fn render_mode_cards(
         bright_box.append(&bright_switch);
         bright_box.append(&bright_scale);
 
-        opts_row.append(&dnd_box);
-        opts_row.append(&focus_box);
-        opts_row.append(&bright_box);
-        card.append(&opts_row);
+        opts_col.append(&top_opts_row);
+        opts_col.append(&bright_box);
+        card.append(&opts_col);
 
         container.append(&card);
         drafts_slot.borrow_mut().push(ModeDraft {

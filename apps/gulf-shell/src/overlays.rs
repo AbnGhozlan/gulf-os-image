@@ -14,7 +14,6 @@ const REVEAL_MS: u32 = 180;
 #[derive(Clone, Copy)]
 pub enum CardAnchor {
     BottomCenter,
-    BottomLeft,
     BottomRight,
 }
 
@@ -67,15 +66,11 @@ impl OverlayHost {
         revealer.set_vexpand(true);
         revealer.set_hexpand(true);
         revealer.set_valign(Align::End);
-        revealer.set_margin_bottom(60);
+        revealer.set_margin_bottom(80);
 
         match anchor {
             CardAnchor::BottomCenter => {
                 revealer.set_halign(Align::Center);
-            }
-            CardAnchor::BottomLeft => {
-                revealer.set_halign(Align::Start);
-                revealer.set_margin_start(12);
             }
             CardAnchor::BottomRight => {
                 revealer.set_halign(Align::End);

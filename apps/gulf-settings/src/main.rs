@@ -72,8 +72,8 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     let win = ApplicationWindow::builder()
         .application(app)
         .title("Gulf Settings")
-        .default_width(980)
-        .default_height(660)
+        .default_width(960)
+        .default_height(620)
         .build();
     win.set_size_request(780, 520);
     win.add_css_class("settings-window");
@@ -85,9 +85,9 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     root.set_vexpand(true);
 
     // ── Left Frosted Sidebar ─────────────────────────────────────────────────
-    let sidebar = GtkBox::new(Orientation::Vertical, 10);
+    let sidebar = GtkBox::new(Orientation::Vertical, 8);
     sidebar.add_css_class("sidebar-pane");
-    sidebar.set_size_request(248, -1);
+    sidebar.set_size_request(250, -1);
     sidebar.set_hexpand(false);
     sidebar.set_vexpand(true);
 
@@ -247,8 +247,9 @@ fn build_ui(app: &Application, initial_tab: PageId) {
             btn.add_css_class("nav-item");
             btn.set_hexpand(true);
 
-            let row = GtkBox::new(Orientation::Horizontal, 12);
-            row.set_halign(Align::Start);
+            let row = GtkBox::new(Orientation::Horizontal, 10);
+            row.set_halign(Align::Fill);
+            row.set_hexpand(true);
             row.set_valign(Align::Center);
 
             let badge = GtkBox::new(Orientation::Horizontal, 0);
@@ -256,10 +257,10 @@ fn build_ui(app: &Application, initial_tab: PageId) {
             badge.add_css_class(meta.badge_class);
             badge.set_halign(Align::Center);
             badge.set_valign(Align::Center);
-            badge.set_size_request(32, 32);
+            badge.set_size_request(30, 30);
 
             let icon = Image::from_icon_name(meta.icon_name);
-            icon.set_pixel_size(18);
+            icon.set_pixel_size(17);
             icon.set_halign(Align::Center);
             icon.set_valign(Align::Center);
             icon.set_hexpand(true);
@@ -270,7 +271,9 @@ fn build_ui(app: &Application, initial_tab: PageId) {
             text.add_css_class("nav-label");
             text.set_halign(Align::Start);
             text.set_xalign(0.0);
-            text.set_wrap(true);
+            text.set_hexpand(true);
+            text.set_wrap(false);
+            text.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
             row.append(&badge);
             row.append(&text);

@@ -43,47 +43,56 @@ tooltip label {
  * Shared Light Frosted-Glass Pills & Overlay Cards
  * ============================================================================ */
 
-#shortcuts-pill,
-#gulf-ai-pill,
 #dock-pill,
 #status-pill,
 .glass-card,
 .glass-pill-card {
-    background-color: rgba(236, 243, 246, 0.62);
+    background-color: rgba(236, 243, 246, 0.66);
     border: 1px solid rgba(255, 255, 255, 0.55);
     color: #0f172a;
     box-shadow: 0 6px 20px rgba(15, 35, 45, 0.14);
 }
 
 /* ============================================================================
- * Bottom Shelf — Left Pills (compact unified ~38-42px height, no glow clip)
+ * Unified Centered Dock Inner Pills (Gulf AI, Shortcuts)
  * ============================================================================ */
 
-#shortcuts-pill,
-#gulf-ai-pill {
+button#shortcuts-pill,
+button#gulf-ai-pill,
+button.dock-pill-btn {
+    background-color: rgba(15, 23, 42, 0.07);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(15, 23, 42, 0.10);
     border-radius: 999px;
-    padding: 4px 12px;
-    min-height: 38px;
+    padding: 4px 13px;
+    min-height: 40px;
     font-size: 12.5px;
     font-weight: 600;
-    color: #18262f;
+    color: #0f172a;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-#shortcuts-pill:hover,
-#gulf-ai-pill:hover {
-    background-color: rgba(255, 255, 255, 0.68);
-    border-color: rgba(13, 148, 136, 0.50);
+button#shortcuts-pill:hover,
+button#gulf-ai-pill:hover,
+button.dock-pill-btn:hover {
+    background-color: rgba(15, 23, 42, 0.12);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(13, 148, 136, 0.45);
     color: #0f172a;
     transform: translateY(-1px);
 }
 
-#shortcuts-pill.pill-active,
-#gulf-ai-pill.pill-active,
+button#shortcuts-pill.pill-active,
+button#gulf-ai-pill.pill-active,
+button.dock-pill-btn.pill-active,
 #status-pill.pill-active {
-    background-color: rgba(255, 255, 255, 0.94);
-    border-color: rgba(16, 185, 129, 0.70);
-    color: #0b1930;
+    background-color: rgba(13, 148, 136, 0.16);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(13, 148, 136, 0.50);
+    color: #0f172a;
 }
 
 .companion-perch-box {
@@ -221,64 +230,70 @@ popover.companion-popover > contents {
  * ============================================================================ */
 
 #dock-pill {
-    border-radius: 18px;
-    padding: 4px 10px;
-    min-height: 40px;
+    border-radius: 20px;
+    padding: 7px 14px;
+    min-height: 60px;
 }
 
-.dock-launcher-btn {
-    border-radius: 12px;
+button.dock-launcher-btn {
+    border-radius: 14px;
     padding: 0;
-    min-width: 34px;
-    min-height: 34px;
-    font-size: 15px;
-    font-weight: 700;
-    color: #0f766e;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(212, 175, 55, 0.20));
-    border: 1px solid rgba(16, 185, 129, 0.42);
+    min-width: 46px;
+    min-height: 46px;
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    background-color: rgba(15, 23, 42, 0.07);
+    background-image: none;
+    border: 1px solid rgba(15, 23, 42, 0.10);
     box-shadow: none;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.dock-launcher-btn:hover,
-.dock-launcher-btn.pill-active {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(212, 175, 55, 0.32));
-    border-color: rgba(212, 175, 55, 0.75);
-    color: #0b1930;
+button.dock-launcher-btn:hover,
+button.dock-launcher-btn.pill-active {
+    background-color: rgba(15, 23, 42, 0.12);
+    background-image: none;
+    border-color: rgba(13, 148, 136, 0.48);
+    color: #0f172a;
     transform: translateY(-2px);
 }
 
 .dock-separator {
-    background-color: rgba(24, 38, 47, 0.20);
+    background-color: rgba(15, 23, 42, 0.18);
     min-width: 1px;
-    min-height: 18px;
+    min-height: 26px;
     margin: 0 2px;
 }
 
-.dock-item-btn {
-    background: transparent;
+button.dock-item-btn {
+    background-color: transparent;
+    background-image: none;
     border: 1px solid transparent;
-    border-radius: 12px;
+    border-radius: 14px;
     padding: 3px 4px 2px 4px;
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 46px;
+    min-height: 46px;
     box-shadow: none;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.dock-item-btn:hover {
-    background-color: rgba(255, 255, 255, 0.74);
-    border-color: rgba(255, 255, 255, 0.92);
+button.dock-item-btn:hover {
+    background-color: rgba(15, 23, 42, 0.08);
+    background-image: none;
+    border-color: rgba(255, 255, 255, 0.55);
     transform: translateY(-2px);
 }
 
-.dock-item-btn.dock-running {
-    background-color: rgba(16, 185, 129, 0.08);
+button.dock-item-btn.dock-running {
+    background-color: rgba(13, 148, 136, 0.08);
+    background-image: none;
 }
 
-.dock-item-btn.dock-focused {
-    background-color: rgba(16, 185, 129, 0.16);
-    border-color: rgba(16, 185, 129, 0.38);
+button.dock-item-btn.dock-focused {
+    background-color: rgba(13, 148, 136, 0.16);
+    background-image: none;
+    border-color: rgba(13, 148, 136, 0.40);
 }
 
 .dock-dot {
@@ -319,20 +334,22 @@ popover.companion-popover > contents {
     border-color: rgba(16, 185, 129, 0.45);
 }
 
-.status-segment-btn {
-    background: transparent;
+button.status-segment-btn {
+    background-color: transparent;
+    background-image: none;
     border: none;
     border-radius: 999px;
     padding: 2px 6px;
     min-height: 28px;
     font-size: 12.5px;
-    color: #18262f;
+    color: #0f172a;
     box-shadow: none;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.status-segment-btn:hover {
-    background-color: rgba(11, 25, 48, 0.07);
+button.status-segment-btn:hover {
+    background-color: rgba(15, 23, 42, 0.08);
+    background-image: none;
 }
 
 .status-net-offline {
@@ -340,7 +357,7 @@ popover.companion-popover > contents {
 }
 
 .status-bat-charging {
-    color: #0f766e;
+    color: #0d9488;
 }
 
 .status-bat-low {
@@ -348,13 +365,14 @@ popover.companion-popover > contents {
     font-weight: 700;
 }
 
-.status-lang-btn {
-    background-color: rgba(16, 185, 129, 0.14);
-    border: 1px solid rgba(16, 185, 129, 0.30);
+button.status-lang-btn {
+    background-color: rgba(15, 23, 42, 0.07);
+    background-image: none;
+    border: 1px solid rgba(15, 23, 42, 0.10);
     border-radius: 999px;
     padding: 2px 10px;
     min-width: 34px;
-    color: #0f766e;
+    color: #0f172a;
     font-weight: 700;
     font-size: 12px;
     box-shadow: none;

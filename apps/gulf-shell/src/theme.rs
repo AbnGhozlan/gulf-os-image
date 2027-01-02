@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::Duration;
 
 thread_local! {
     static THEME_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
@@ -38,36 +39,36 @@ fn accent_palette(accent: &str) -> (&'static str, &'static str, &'static str, &'
         "blue" => (
             "#2563eb",
             "#1d4ed8",
-            "rgba(37, 99, 235, 0.16)",
-            "rgba(37, 99, 235, 0.48)",
+            "rgba(37, 99, 235, 0.18)",
+            "rgba(37, 99, 235, 0.52)",
         ),
         "gold" => (
             "#d97706",
             "#b45309",
-            "rgba(217, 119, 6, 0.16)",
-            "rgba(217, 119, 6, 0.48)",
+            "rgba(217, 119, 6, 0.18)",
+            "rgba(217, 119, 6, 0.52)",
         ),
         "graphite" => (
             "#475569",
             "#334155",
-            "rgba(71, 85, 105, 0.18)",
-            "rgba(71, 85, 105, 0.48)",
+            "rgba(71, 85, 105, 0.20)",
+            "rgba(71, 85, 105, 0.52)",
         ),
         _ => (
             "#0d9488",
             "#0f766e",
-            "rgba(13, 148, 136, 0.16)",
-            "rgba(13, 148, 136, 0.48)",
+            "rgba(13, 148, 136, 0.18)",
+            "rgba(13, 148, 136, 0.52)",
         ),
     }
 }
 
-fn dock_metrics(dock_size: &str) -> (i32, i32, i32, &'static str) {
-    // (pill_min_h, btn_min, icon_pad_v, padding_css)
+fn dock_metrics(dock_size: &str) -> (i32, i32, i32, i32, &'static str) {
+    // (dock_min_h, hit_target, pill_min_h, dock_radius, dock_pad)
     match dock_size {
-        "compact" => (36, 30, 2, "3px 8px"),
-        "large" => (50, 42, 4, "6px 12px"),
-        _ => (40, 34, 3, "4px 10px"),
+        "compact" => (52, 40, 36, 18, "6px 12px"),
+        "large" => (68, 52, 44, 22, "8px 16px"),
+        _ => (60, 46, 40, 20, "7px 14px"),
     }
 }
 
@@ -81,23 +82,41 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
     let is_dark = resolve_is_dark(&cfg.theme_mode);
     let is_tinted = cfg.glass_style.eq_ignore_ascii_case("tinted");
     let (accent, accent_hover, accent_soft, accent_border) = accent_palette(&cfg.accent_color);
-    let (dock_h, btn_min, pad_v, dock_pad) = dock_metrics(&cfg.dock_size);
+    let (dock_h, hit_min, pill_h, dock_r, dock_pad) = dock_metrics(&cfg.dock_size);
 
-    let outer_bg = if is_dark {
+    let dock_bg = if is_dark {
         if is_tinted {
-            "rgba(18, 26, 36, 0.84)"
+            "rgba(18, 26, 36, 0.88)"
         } else {
-            "rgba(18, 26, 36, 0.68)"
+            "rgba(18, 26, 36, 0.72)"
         }
     } else if is_tinted {
-        "rgba(236, 243, 246, 0.80)"
+        "rgba(236, 243, 246, 0.84)"
     } else {
-        "rgba(236, 243, 246, 0.62)"
+        "rgba(236, 243, 246, 0.66)"
+    };
+
+    let inner_pill_bg = if is_dark {
+        "rgba(255, 255, 255, 0.10)"
+    } else {
+        "rgba(15, 23, 42, 0.07)"
+    };
+
+    let inner_pill_hover = if is_dark {
+        "rgba(255, 255, 255, 0.18)"
+    } else {
+        "rgba(15, 23, 42, 0.12)"
+    };
+
+    let inner_pill_border = if is_dark {
+        "rgba(255, 255, 255, 0.15)"
+    } else {
+        "rgba(15, 23, 42, 0.10)"
     };
 
     let card_bg = if is_dark {
         if is_tinted {
-            "rgba(30, 41, 59, 0.72)"
+            "rgba(30, 41, 59, 0.74)"
         } else {
             "rgba(30, 41, 59, 0.56)"
         }
@@ -108,13 +127,13 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
     };
 
     let hover_bg = if is_dark {
-        "rgba(51, 65, 85, 0.68)"
+        "rgba(255, 255, 255, 0.14)"
     } else {
-        "rgba(255, 255, 255, 0.68)"
+        "rgba(15, 23, 42, 0.08)"
     };
 
     let border_col = if is_dark {
-        "rgba(255, 255, 255, 0.14)"
+        "rgba(255, 255, 255, 0.15)"
     } else {
         "rgba(255, 255, 255, 0.55)"
     };
@@ -127,16 +146,14 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
         "rgba(255, 255, 255, 0.74)"
     };
     let sep_col = if is_dark {
-        "rgba(255, 255, 255, 0.16)"
+        "rgba(255, 255, 255, 0.18)"
     } else {
         "rgba(15, 23, 42, 0.16)"
     };
 
     let mut css = format!(
         r#"
-/* Outer bars / popups / pills */
-#shortcuts-pill,
-#gulf-ai-pill,
+/* Unified Dock, Status Capsule & Popups */
 #dock-pill,
 #status-pill,
 .glass-card,
@@ -145,28 +162,83 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
 .companion-speech-bubble,
 popover.companion-popover > contents,
 tooltip {{
-    background-color: {outer_bg};
+    background-color: {dock_bg};
+    background-image: none;
     border: 1px solid {border_col};
     color: {fg_primary};
 }}
 
-/* Cards & desktop widgets */
+/* Inner Dock & Status Buttons (NO GTK default white background bleed) */
+button#shortcuts-pill,
+button#gulf-ai-pill,
+button.dock-pill-btn,
+button.dock-launcher-btn,
+button.status-lang-btn {{
+    background-color: {inner_pill_bg};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {inner_pill_border};
+    color: {fg_primary};
+}}
+
+button#shortcuts-pill label,
+button#gulf-ai-pill label,
+button.dock-pill-btn label,
+button.dock-launcher-btn label,
+button.status-lang-btn label,
+button.status-segment-btn label {{
+    color: {fg_primary};
+}}
+
+button#shortcuts-pill:hover,
+button#gulf-ai-pill:hover,
+button.dock-pill-btn:hover,
+button.dock-launcher-btn:hover,
+button.status-lang-btn:hover {{
+    background-color: {inner_pill_hover};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent_border};
+    color: {fg_primary};
+}}
+
+button.status-segment-btn,
+button.dock-item-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    color: {fg_primary};
+}}
+
+button.status-segment-btn:hover,
+button.dock-item-btn:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    border-color: {border_col};
+    color: {fg_primary};
+}}
+
+/* Cards & Desktop Widgets */
 .widget-card,
 .doctor-card,
 .ai-msg-assistant,
 .qs-row,
 .ai-history-row,
-.shortcut-action-btn,
-.shortcut-sub-btn,
-.clip-item-btn,
-.qs-power-btn,
-.followalong-action-btn {{
+button.shortcut-action-btn,
+button.shortcut-sub-btn,
+button.clip-item-btn,
+button.qs-power-btn,
+button.followalong-action-btn {{
     background-color: {card_bg};
+    background-image: none;
+    box-shadow: none;
     border-color: {border_col};
     color: {fg_primary};
 }}
 
-/* Primary opaque text */
+/* Primary Opaque Text */
 tooltip label,
 .panel-header-title,
 .widget-clock-time,
@@ -177,7 +249,6 @@ tooltip label,
 .widget-tasks-title,
 .widget-task-check,
 .status-clock-label,
-.status-segment-btn,
 .ai-empty-title,
 .ai-msg-text,
 .ai-entry,
@@ -194,7 +265,7 @@ tooltip label,
     color: {fg_primary};
 }}
 
-/* Secondary opaque text */
+/* Secondary Opaque Text */
 .panel-header-sub,
 .widget-weather-cond,
 .ai-empty-sub,
@@ -205,21 +276,19 @@ tooltip label,
     color: {fg_secondary};
 }}
 
-/* Hover states */
-#shortcuts-pill:hover,
-#gulf-ai-pill:hover,
+/* Hover states on cards/overlays */
 #status-pill:hover,
-.dock-item-btn:hover,
-.shortcut-action-btn:hover,
-.shortcut-sub-btn:hover,
-.clip-item-btn:hover,
-.qs-power-btn:hover,
-.launcher-app-btn:hover,
-.launcher-app-btn:focus,
+button.shortcut-action-btn:hover,
+button.shortcut-sub-btn:hover,
+button.clip-item-btn:hover,
+button.qs-power-btn:hover,
+button.launcher-app-btn:hover,
+button.launcher-app-btn:focus,
 .ai-history-row:hover,
-.followalong-action-btn:hover,
+button.followalong-action-btn:hover,
 .companion-speech-bubble.companion-bubble-clickable:hover {{
     background-color: {hover_bg};
+    background-image: none;
     border-color: {accent_border};
     color: {fg_primary};
 }}
@@ -240,23 +309,29 @@ tooltip label,
     background-color: {sep_col};
 }}
 
-/* Active & accent highlights */
-#shortcuts-pill.pill-active,
-#gulf-ai-pill.pill-active,
+/* Active & Accent Highlights */
+button#shortcuts-pill.pill-active,
+button#gulf-ai-pill.pill-active,
+button.dock-pill-btn.pill-active,
+button.dock-launcher-btn.pill-active,
 #status-pill.pill-active,
-.dock-item-btn.dock-focused,
-.ai-tab-btn.active,
-.ai-provider-pill.active,
+button.dock-item-btn.dock-focused,
+button.ai-tab-btn.active,
+button.ai-provider-pill.active,
 .ai-msg-user,
-.launcher-app-btn.top-match {{
+button.launcher-app-btn.top-match {{
     background-color: {accent_soft};
+    background-image: none;
     border-color: {accent_border};
     color: {fg_primary};
 }}
 
-.dock-dot-running {{
-    background-color: {accent};
+button.dock-item-btn.dock-running {{
+    background-color: transparent;
+    background-image: none;
 }}
+
+.dock-dot-running,
 .dock-dot-focused {{
     background-color: {accent};
 }}
@@ -275,18 +350,24 @@ tooltip label,
     color: {accent};
 }}
 .widget-tasks-count,
-.ai-new-chat-btn,
-.status-lang-btn {{
+button.ai-new-chat-btn {{
     background-color: {accent_soft};
+    background-image: none;
     border-color: {accent_border};
     color: {fg_primary};
 }}
-.ai-send-btn {{
+button.status-lang-btn.lang-ar {{
+    background-color: rgba(217, 119, 6, 0.22);
+    background-image: none;
+    border-color: rgba(217, 119, 6, 0.48);
+    color: {fg_primary};
+}}
+button.ai-send-btn {{
     background-color: {accent};
     background-image: none;
     color: #ffffff;
 }}
-.ai-send-btn:hover {{
+button.ai-send-btn:hover {{
     background-color: {accent_hover};
     background-image: none;
 }}
@@ -308,19 +389,21 @@ tooltip label,
     border-color: {border_col};
 }}
 
-/* Dock sizing */
+/* Unified Dock Sizing */
 #dock-pill {{
     min-height: {dock_h}px;
     padding: {dock_pad};
+    border-radius: {dock_r}px;
 }}
-.dock-launcher-btn {{
-    min-width: {btn_min}px;
-    min-height: {btn_min}px;
+button.dock-launcher-btn,
+button.dock-item-btn {{
+    min-width: {hit_min}px;
+    min-height: {hit_min}px;
 }}
-.dock-item-btn {{
-    min-width: {btn_min}px;
-    min-height: {btn_min}px;
-    padding: {pad_v}px 4px 2px 4px;
+button#shortcuts-pill,
+button#gulf-ai-pill,
+button.dock-pill-btn {{
+    min-height: {pill_h}px;
 }}
 "#
     );
@@ -351,6 +434,7 @@ tooltip label,
 }
 
 /// Applies `wallpaper_path` live via `swaybg` if set and present on disk.
+/// Cleanly terminates any previous `swaybg` process so duplicate buffers never accumulate in RAM.
 pub fn apply_wallpaper_if_needed(wallpaper_path: Option<&str>, force: bool) {
     let Some(raw) = wallpaper_path.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return;
@@ -379,6 +463,22 @@ pub fn apply_wallpaper_if_needed(wallpaper_path: Option<&str>, force: bool) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        thread::sleep(Duration::from_millis(40));
+        let still_running = Command::new("pgrep")
+            .args(["-x", "swaybg"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if still_running {
+            let _ = Command::new("pkill")
+                .args(["-9", "-x", "swaybg"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            thread::sleep(Duration::from_millis(20));
+        }
         let _ = Command::new("swaybg")
             .args(["-i", &target, "-m", "fill"])
             .stdin(Stdio::null())

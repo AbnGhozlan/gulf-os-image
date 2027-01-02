@@ -201,6 +201,40 @@ fn run_health_checks() -> Vec<HealthItem> {
     vec![svc_item, audio_item, storage_item, net_item]
 }
 
+fn parse_journal_usage(raw: &str) -> String {
+    let after = raw.split("take up").nth(1).unwrap_or(raw).trim();
+    let token = after
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if token.is_empty() {
+        return "Ready to trim".to_string();
+    }
+    // Convert short systemd units ("253.5M", "1.2G", "512.0K", "0B") to clean labels.
+    let split_idx = token
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(token.len());
+    let (num, unit) = token.split_at(split_idx);
+    if num.is_empty() {
+        return "Ready to trim".to_string();
+    }
+    match unit.to_ascii_uppercase().as_str() {
+        "G" | "GB" | "GIB" => format!("{} GB", num),
+        "M" | "MB" | "MIB" => format!("{} MB", num),
+        "K" | "KB" | "KIB" => format!("{} KB", num),
+        "B" => {
+            if num == "0" || num == "0.0" {
+                "0 MB".to_string()
+            } else {
+                format!("{} B", num)
+            }
+        }
+        "" => format!("{} MB", num),
+        other => format!("{} {}", num, other),
+    }
+}
+
 fn scan_cleaner_sizes() -> CleanerSizes {
     let cache_bytes = dir_size_bytes(&home_path(".cache"), 0);
     let trash_bytes = dir_size_bytes(&home_path(".local/share/Trash"), 0);
@@ -209,13 +243,7 @@ fn scan_cleaner_sizes() -> CleanerSizes {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| {
-            let s = String::from_utf8_lossy(&o.stdout);
-            s.split("take up")
-                .nth(1)
-                .map(|r| r.trim().trim_end_matches('.').to_string())
-                .unwrap_or_else(|| "Ready to trim".to_string())
-        })
+        .map(|o| parse_journal_usage(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_else(|| "Unavailable".to_string());
 
     CleanerSizes {

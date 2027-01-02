@@ -115,7 +115,7 @@ impl ShortcutsOverlay {
         let host = OverlayHost::new(
             app,
             "gulf-shell-shortcuts",
-            CardAnchor::BottomLeft,
+            CardAnchor::BottomCenter,
             &card,
             on_close_notify,
         );

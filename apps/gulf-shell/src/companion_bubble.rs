@@ -36,10 +36,8 @@ impl CompanionBubble {
         window.set_namespace(Some("gulf-shell-companion-bubble"));
         window.set_layer(Layer::Overlay);
         window.set_anchor(Edge::Bottom, true);
-        window.set_anchor(Edge::Left, true);
-        // Anchored directly above the perched 2D Companion on the left shelf
-        window.set_margin(Edge::Bottom, 90);
-        window.set_margin(Edge::Left, 114);
+        // Centered above the perched 2D Companion on the unified dock
+        window.set_margin(Edge::Bottom, 108);
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::None);
 

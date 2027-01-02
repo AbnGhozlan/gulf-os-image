@@ -35,6 +35,8 @@ const PROTECTED_PROCESSES: &[&str] = &[
     "dbus-daemon",
     "dbus-broker",
     "dbus-broker-launch",
+    "Xwayland",
+    "xwayland",
     "xwayland-satellite",
     "swaybg",
     "swayidle",
@@ -95,7 +97,10 @@ fn scan_installed_apps() -> Vec<InstalledApp> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
-            if stem.is_empty() {
+            if stem.is_empty()
+                || stem.eq_ignore_ascii_case("foot-server")
+                || stem.eq_ignore_ascii_case("footclient")
+            {
                 continue;
             }
             let Ok(raw) = fs::read_to_string(&path) else {
@@ -229,15 +234,35 @@ fn scan_background_processes() -> Vec<ProcessEntry> {
             .unwrap_or_default()
             .trim()
             .to_string();
-        if comm.is_empty()
-            || PROTECTED_PROCESSES
-                .iter()
-                .any(|prot| prot.eq_ignore_ascii_case(&comm))
-        {
+        if comm.is_empty() {
+            continue;
+        }
+        let cmdline = fs::read_to_string(p.join("cmdline")).unwrap_or_default();
+        let exe_base = cmdline
+            .split('\0')
+            .next()
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let is_protected = PROTECTED_PROCESSES.iter().any(|prot| {
+            if prot.eq_ignore_ascii_case(&comm) || prot.eq_ignore_ascii_case(exe_base) {
+                return true;
+            }
+            // Linux /proc/<pid>/comm truncates process names to 15 bytes.
+            if comm.len() == 15 && prot.len() > 15 {
+                let prefix: String = prot.chars().take(15).collect();
+                if prefix.eq_ignore_ascii_case(&comm) {
+                    return true;
+                }
+            }
+            false
+        });
+        if is_protected {
             continue;
         }
 
-        let cmdline = fs::read_to_string(p.join("cmdline")).unwrap_or_default();
         let display_name = friendly_proc_name(&comm, &cmdline);
 
         procs.push(ProcessEntry {
@@ -569,7 +594,7 @@ pub fn build_page(
 
     body.append(&shield_card);
 
-    let app_tile_refs: Rc<RefCell<Vec<(String, String, Button)>>> =
+    let app_tile_refs: Rc<RefCell<Vec<(String, String, Button, Label)>>> =
         Rc::new(RefCell::new(Vec::new()));
 
     {
@@ -619,7 +644,7 @@ pub fn build_page(
                 name_lbl.set_hexpand(true);
                 name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
-                let badge = Label::new(Some("Hidden"));
+                let badge = Label::new(Some("✓"));
                 badge.add_css_class("shield-tag");
                 let is_on = is_id_protected(&sel_c.borrow(), &app.app_id);
                 set_css_flag(&btn, "selected", is_on);
@@ -653,9 +678,12 @@ pub fn build_page(
                 });
 
                 flow_c.insert(&btn, -1);
-                tile_refs_c
-                    .borrow_mut()
-                    .push((app.app_id, app.name.to_lowercase(), btn));
+                tile_refs_c.borrow_mut().push((
+                    app.app_id,
+                    app.name.to_lowercase(),
+                    btn,
+                    badge,
+                ));
             }
 
             render_custom_chips(&chips_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
@@ -666,7 +694,7 @@ pub fn build_page(
         let refs_c = app_tile_refs.clone();
         app_search.connect_changed(move |entry| {
             let q = entry.text().trim().to_lowercase();
-            for (app_id, name_low, btn) in refs_c.borrow().iter() {
+            for (app_id, name_low, btn, _) in refs_c.borrow().iter() {
                 let show = q.is_empty()
                     || name_low.contains(&q)
                     || app_id.to_ascii_lowercase().contains(&q);
@@ -857,9 +885,10 @@ pub fn build_page(
                                 *s_done.borrow_mut() = niri_cfg.sensitive_app_ids.clone();
                                 h_done.set_active(niri_cfg.hide_sensitive_apps_screencast);
                                 r_done.set_active(niri_cfg.red_border_on_share);
-                                for (aid, _, btn) in ref_done.borrow().iter() {
+                                for (aid, _, btn, badge) in ref_done.borrow().iter() {
                                     let on = is_id_protected(&niri_cfg.sensitive_app_ids, aid);
                                     set_css_flag(btn, "selected", on);
+                                    badge.set_visible(on);
                                 }
                                 render_custom_chips(&c_done, &s_done, &i_done, &h_done, &r_done, &t_done);
                                 g_done.set(false);

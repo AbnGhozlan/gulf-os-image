@@ -408,7 +408,13 @@ pub fn build_page(
                 frame.add_css_class("wallpaper-thumb-frame");
                 frame.set_overflow(Overflow::Hidden);
 
-                let pic = Picture::for_filename(&path);
+                let pic = match gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 320, 180, true) {
+                    Ok(pb) => {
+                        let tex = gtk4::gdk::Texture::for_pixbuf(&pb);
+                        Picture::for_paintable(&tex)
+                    }
+                    Err(_) => Picture::for_filename(&path),
+                };
                 pic.set_content_fit(ContentFit::Cover);
                 pic.set_can_shrink(true);
                 pic.set_size_request(160, 90);
