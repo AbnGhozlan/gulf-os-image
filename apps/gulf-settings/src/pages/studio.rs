@@ -1,7 +1,7 @@
 use crate::state::{self, CompanionConfig};
 use crate::widgets::{
     make_divider, make_page_header, make_page_scroll, make_section_card, set_css_flag,
-    FloatingToast, HelpActionButton, QuickGuide, SettingRow,
+    ToastController, HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::cairo::{self, LineCap, LineJoin};
 use gtk4::glib;
@@ -781,7 +781,7 @@ where
     row
 }
 
-pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &ToastController) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);

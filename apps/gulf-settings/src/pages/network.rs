@@ -1,6 +1,6 @@
 use crate::state;
 use crate::widgets::{
-    make_divider, make_page_header, make_page_scroll, make_section_card, FloatingToast,
+    make_divider, make_page_header, make_page_scroll, make_section_card, ToastController,
     HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::glib;
@@ -451,7 +451,7 @@ fn show_qr_popup(parent: &ApplicationWindow, data: &WifiQrData) {
 fn show_connect_dialog<F>(
     parent: &ApplicationWindow,
     net: &WifiNetwork,
-    toast: &FloatingToast,
+    toast: &ToastController,
     on_success: F,
 ) where
     F: Fn() + 'static,
@@ -569,7 +569,7 @@ fn show_connect_dialog<F>(
 pub fn build_page(
     parent: &ApplicationWindow,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) -> ScrolledWindow {
     let scroll = make_page_scroll();
 

@@ -1,6 +1,6 @@
 use crate::state;
 use crate::widgets::{
-    make_divider, make_page_header, make_page_scroll, make_section_card, FloatingToast,
+    make_divider, make_page_header, make_page_scroll, make_section_card, ToastController,
     HelpActionButton, QuickGuide, StatusBadge,
 };
 use gtk4::prelude::*;
@@ -143,7 +143,7 @@ fn query_bootc_status() -> BootcStatus {
     }
 }
 
-pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &ToastController) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);

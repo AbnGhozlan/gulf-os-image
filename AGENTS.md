@@ -72,3 +72,26 @@ All changes to the image build, greeter, and authentication stack MUST obey thes
 5. **PAM safety**: NEVER remove `pam_unix.so` as a `sufficient` auth method in `/etc/pam.d/greetd`; standard password login MUST always work as a fallback.
 6. **UI Identity**: Maintain the Deepin-inspired floating glass aesthetic (no opaque card containers, no guest mode), the Gulf OS palette (deep navy `#060d19`/`#0b1930`, emerald `#10b981`, gold `#d4af37`), and fonts `Montserrat` + `IBM Plex Sans Arabic`.
 
+---
+
+## Gulf UI Design System (Mandatory for ALL GUI Apps)
+
+All Gulf OS GTK4 desktop applications MUST consume the shared lightweight crate `crates/gulf-ui/` (`gulf-ui = { path = "../../crates/gulf-ui" }`) and obey every rule below:
+
+- **Shared Crate & Runtime**: Pure Rust + GTK4 + `serde`/`serde_json` only. **NO `tokio` runtime** in GUI apps or `gulf-ui`; use `std::thread` + `mpsc` channels + `glib::timeout_add_local` timers for async work and live config watching.
+- **Exact Frosted-Glass Tokens & Live Sync**: Source all colors, radii, spacing, and typography from `gulf_ui::tokens`, synchronized live via `~/.config/gulf-os/appearance.json` (`watch_appearance` polling mtime every 500 ms; `auto` switches to Midnight between 19:00 and 06:00):
+  - **Clear (Morning Light)**: outer `rgba(236, 243, 246, 0.62)`, card `rgba(255, 255, 255, 0.50)`, hover `rgba(255, 255, 255, 0.68)`, border `rgba(255, 255, 255, 0.55)`, text `#0f172a` / `#475569`.
+  - **Tinted (Morning Light)**: outer `rgba(236, 243, 246, 0.80)`, card `rgba(255, 255, 255, 0.72)`.
+  - **Midnight Clear**: outer `rgba(18, 26, 36, 0.68)`, card `rgba(30, 41, 59, 0.56)`, hover `rgba(51, 65, 85, 0.68)`, border `rgba(255, 255, 255, 0.14)`, text `#f8fafc` / `#cbd5e1`.
+  - **Midnight Tinted**: outer `rgba(18, 26, 36, 0.84)`, card `rgba(30, 41, 59, 0.72)`.
+  - **Accent Presets**: Teal `#0d9488`, Blue `#2563eb`, Gold `#d97706`, Graphite `#475569`.
+- **Zero Container `opacity`**: NEVER set CSS `opacity` on containers, text, or icons. Achieve translucency strictly with `rgba(...)` backgrounds and borders so text and icons stay crisp and 100% opaque.
+- **No GTK White-Button Bleed**: Always declare `background-image: none; box-shadow: none;` on styled buttons, dropdowns, entries, spinbuttons, switches, and scrollbars so Adwaita gradients never bleed through in Midnight mode.
+- **Typography Scale**: Use `Montserrat` (Latin) + `IBM Plex Sans Arabic` (Arabic) with consistent hierarchy: `22px` page title (700), `17px` app title (700), `15px` section title (600), `13.5px` row title (500), `13px` body (500), `12px` subtitle (500), `10.5px` uppercase section header (700).
+- **Aligned Sidebar Icons**: Every sidebar navigation item uses `gulf_ui::sidebar_nav_button`: a `30×30px` pastel-squircle badge (`border-radius: 9px`, centered `17px` symbolic icon) paired with a single-line label (`Align::Fill`, `hexpand(true)`, `xalign(0.0)`, `EllipsizeMode::End`).
+- **Thin `4px` Translucent Scrollbars**: Use overlay kinetic scrolling (`gulf_ui::page_scroll`) with transparent trough and `4px` rounded translucent slider (`rgba(148, 163, 184, 0.35)`, hover `0.58`).
+- **3-Tier Page Hierarchy**: Place primary everyday controls at the top, secondary controls in frosted cards below, and power-user options inside a collapsed-by-default `gulf_ui::advanced_expander("Advanced")`.
+- **Silent Live-Apply (Zero Layout Jitter)**: Apply settings changes silently in real time. Never insert inline status banners that shift page geometry; use `gulf_ui::ToastController` (bottom-center floating overlay pill, auto-hides after 2 s) for confirmations and errors.
+- **Zero Developer Jargon**: Write concise, plain-language user copy in UI titles, subtitles, and toasts (avoid internal tool names, config paths, JSON keys, or CLI flags).
+- **Lazy Low-RAM Asset Decoding**: Defer scanning and decoding heavy image galleries (e.g., wallpapers) until `connect_map`, run filesystem scans on a background `std::thread`, and decode scaled thumbnails via `gdk_pixbuf::Pixbuf::from_file_at_scale`.
+

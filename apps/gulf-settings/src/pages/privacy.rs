@@ -3,7 +3,7 @@ use crate::state;
 use crate::style;
 use crate::widgets::{
     make_advanced_expander, make_divider, make_page_header, make_page_scroll, make_section_card,
-    set_css_flag, show_confirm_dialog, FloatingToast, QuickGuide, SettingRow,
+    set_css_flag, show_confirm_dialog, ToastController, QuickGuide, SettingRow,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -285,7 +285,7 @@ fn is_id_protected(selected: &[String], app_id: &str) -> bool {
     selected.iter().any(|s| s.eq_ignore_ascii_case(app_id))
 }
 
-fn save_privacy_prefs(hide: bool, red: bool, ids: Vec<String>, toast: &FloatingToast) {
+fn save_privacy_prefs(hide: bool, red: bool, ids: Vec<String>, toast: &ToastController) {
     let mut merged = state::load_niri_prefs();
     merged.hide_sensitive_apps_screencast = hide;
     merged.red_border_on_share = red;
@@ -301,7 +301,7 @@ fn render_custom_chips(
     installed_ids: &Rc<RefCell<HashSet<String>>>,
     hide_sw: &Switch,
     red_sw: &Switch,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -350,7 +350,7 @@ fn render_process_rows(
     container: &GtkBox,
     procs: Vec<ProcessEntry>,
     parent: &ApplicationWindow,
-    toast: &FloatingToast,
+    toast: &ToastController,
     btn_refresh: &Button,
 ) {
     while let Some(child) = container.first_child() {
@@ -459,7 +459,7 @@ fn render_process_rows(
 pub fn build_page(
     parent: &ApplicationWindow,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) -> ScrolledWindow {
     let scroll = make_page_scroll();
 

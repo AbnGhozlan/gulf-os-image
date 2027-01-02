@@ -1,7 +1,7 @@
 use crate::state::{self, AiConfig};
 use crate::widgets::{
     make_divider, make_page_header, make_page_scroll, make_section_card, set_css_flag,
-    show_confirm_dialog, FloatingToast, HelpActionButton, QuickGuide, SettingRow,
+    show_confirm_dialog, ToastController, HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -180,7 +180,7 @@ fn make_secret_row(entry: &Entry, placeholder: &str) -> GtkBox {
 pub fn build_page(
     parent: &ApplicationWindow,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) -> ScrolledWindow {
     let scroll = make_page_scroll();
 

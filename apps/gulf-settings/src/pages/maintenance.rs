@@ -2,7 +2,7 @@ use crate::niri_kdl;
 use crate::state;
 use crate::style;
 use crate::widgets::{
-    make_page_header, make_page_scroll, make_section_card, show_confirm_dialog, FloatingToast,
+    make_page_header, make_page_scroll, make_section_card, show_confirm_dialog, ToastController,
     HelpActionButton, QuickGuide, StatusBadge,
 };
 use gtk4::prelude::*;
@@ -325,7 +325,7 @@ fn render_health_grid(grid: &Grid, items: Vec<HealthItem>) {
 pub fn build_page(
     parent: &ApplicationWindow,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) -> ScrolledWindow {
     let scroll = make_page_scroll();
 

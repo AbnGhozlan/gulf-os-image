@@ -14,7 +14,9 @@ COPY apps/gulf-shell/Cargo.toml ./Cargo.toml
 COPY apps/gulf-shell/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release
 
-WORKDIR /build/gulf-settings
+COPY crates /build/crates
+
+WORKDIR /build/apps/gulf-settings
 COPY apps/gulf-settings/Cargo.toml ./Cargo.toml
 COPY apps/gulf-settings/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release
@@ -113,7 +115,7 @@ RUN dnf install -y greetd cage adwaita-icon-theme openssl && \
 
 COPY --from=greeter-builder /build/greeter/target/release/gulf-greeter /usr/bin/gulf-greeter
 COPY --from=greeter-builder /build/gulf-shell/target/release/gulf-shell /usr/bin/gulf-shell
-COPY --from=greeter-builder /build/gulf-settings/target/release/gulf-settings /usr/bin/gulf-settings
+COPY --from=greeter-builder /build/apps/gulf-settings/target/release/gulf-settings /usr/bin/gulf-settings
 COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
 COPY greeter/system/pam-greetd /etc/pam.d/greetd

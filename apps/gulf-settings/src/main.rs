@@ -7,15 +7,15 @@ mod widgets;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition, Image,
-    Label, Orientation, Overlay, PolicyType, ScrolledWindow, Stack, StackTransitionType,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, Entry, EntryIconPosition,
+    Label, Orientation, PolicyType, ScrolledWindow, Stack, StackTransitionType,
 };
 use pages::{NavGroup, PageId, PAGES};
 use std::cell::RefCell;
 use std::env;
 use std::process::ExitCode;
 use std::rc::Rc;
-use widgets::{set_css_flag, FloatingToast, QuickGuide};
+use widgets::{set_css_flag, QuickGuide, ToastController};
 
 enum CliResult {
     Launch(PageId),
@@ -68,6 +68,7 @@ fn parse_cli_args() -> CliResult {
 fn build_ui(app: &Application, initial_tab: PageId) {
     style::load_css();
     style::apply_appearance(&state::load_appearance_config());
+    let _ = gulf_ui::watch_appearance(|cfg| style::apply_settings_overrides(cfg));
 
     let win = ApplicationWindow::builder()
         .application(app)
@@ -151,13 +152,13 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     content_wrap.set_vexpand(true);
     content_wrap.set_overflow(gtk4::Overflow::Hidden);
 
-    let toast = FloatingToast::new();
-
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
     stack.set_transition_duration(140);
     stack.set_hexpand(true);
     stack.set_vexpand(true);
+
+    let toast = ToastController::new(&stack);
 
     stack.add_named(
         &pages::ai::build_page(&win, &guide, &toast),
@@ -204,25 +205,14 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         Some(PageId::About.slug()),
     );
 
-    let overlay = Overlay::new();
-    overlay.set_hexpand(true);
-    overlay.set_vexpand(true);
-    overlay.set_child(Some(&stack));
-
-    let close_btn = Button::with_label("×");
-    close_btn.add_css_class("window-close-btn");
-    close_btn.set_halign(Align::End);
-    close_btn.set_valign(Align::Start);
-    close_btn.set_margin_top(14);
-    close_btn.set_margin_end(16);
+    let close_btn = gulf_ui::close_button();
     let win_close = win.clone();
     close_btn.connect_clicked(move |_| {
         win_close.close();
     });
-    overlay.add_overlay(&close_btn);
-    overlay.add_overlay(toast.widget());
+    toast.add_overlay(&close_btn);
 
-    content_wrap.append(&overlay);
+    content_wrap.append(toast.overlay());
 
     // Build grouped sidebar entries with 32x32 pastel-squircle symbolic icon badges
     let nav_buttons: Rc<RefCell<Vec<(PageId, Button)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -244,43 +234,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         section_headers.borrow_mut().push((group, hdr));
 
         for meta in PAGES.iter().filter(|m| m.group == group) {
-            let btn = Button::new();
-            btn.add_css_class("nav-item");
-            btn.set_halign(Align::Fill);
-            btn.set_hexpand(true);
-
-            let row_box = GtkBox::new(Orientation::Horizontal, 10);
-            row_box.set_halign(Align::Fill);
-            row_box.set_hexpand(true);
-            row_box.set_valign(Align::Center);
-
-            let badge = GtkBox::new(Orientation::Horizontal, 0);
-            badge.add_css_class("nav-icon-badge");
-            badge.add_css_class(meta.badge_class);
-            badge.set_halign(Align::Start);
-            badge.set_hexpand(false);
-            badge.set_valign(Align::Center);
-            badge.set_size_request(30, 30);
-
-            let icon = Image::from_icon_name(meta.icon_name);
-            icon.set_pixel_size(17);
-            icon.set_halign(Align::Center);
-            icon.set_valign(Align::Center);
-            icon.set_hexpand(true);
-            icon.set_vexpand(true);
-            badge.append(&icon);
-
-            let text = Label::new(Some(meta.title));
-            text.add_css_class("nav-label");
-            text.set_hexpand(true);
-            text.set_halign(Align::Fill);
-            text.set_xalign(0.0);
-            text.set_wrap(false);
-            text.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-            row_box.append(&badge);
-            row_box.append(&text);
-            btn.set_child(Some(&row_box));
+            let btn = gulf_ui::sidebar_nav_button(meta.icon_name, meta.badge_class, meta.title);
 
             let id = meta.id;
             let stack_c = stack.clone();

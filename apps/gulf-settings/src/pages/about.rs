@@ -1,6 +1,6 @@
 use crate::state;
 use crate::widgets::{
-    make_page_header, make_page_scroll, make_section_card, FloatingToast, QuickGuide, SettingRow,
+    make_page_header, make_page_scroll, make_section_card, ToastController, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -247,7 +247,7 @@ fn make_about_tile(key: &str, value: &str, fraction: Option<f64>) -> GtkBox {
     tile
 }
 
-pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &ToastController) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);

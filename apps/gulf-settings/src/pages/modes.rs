@@ -1,6 +1,6 @@
 use crate::state::{self, EntryMode};
 use crate::widgets::{
-    make_page_header, make_page_scroll, make_section_card, pass_scroll_to_parent, FloatingToast,
+    make_page_header, make_page_scroll, make_section_card, pass_scroll_to_parent, ToastController,
     HelpActionButton, QuickGuide,
 };
 use gtk4 as gtk;
@@ -86,7 +86,7 @@ fn render_mode_cards(
     modes_data: &Rc<RefCell<Vec<EntryMode>>>,
     drafts_slot: &Rc<RefCell<Vec<ModeDraft>>>,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -261,7 +261,7 @@ fn render_mode_cards(
     }
 }
 
-pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &ToastController) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);

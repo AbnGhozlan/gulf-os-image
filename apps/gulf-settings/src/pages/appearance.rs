@@ -3,7 +3,7 @@ use crate::state;
 use crate::style;
 use crate::widgets::{
     make_advanced_expander, make_divider, make_page_header, make_page_scroll, make_section_card,
-    pass_scroll_to_parent, set_css_flag, FloatingToast, QuickGuide, SettingRow,
+    pass_scroll_to_parent, set_css_flag, ToastController, QuickGuide, SettingRow,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -231,7 +231,7 @@ where
     (row, btns)
 }
 
-fn save_appearance_silent(cfg: &state::AppearanceConfig, toast: &FloatingToast) {
+fn save_appearance_silent(cfg: &state::AppearanceConfig, toast: &ToastController) {
     style::apply_appearance(cfg);
     if let Err(err) = state::save_appearance_config(cfg) {
         toast.show_error(&err);
@@ -241,7 +241,7 @@ fn save_appearance_silent(cfg: &state::AppearanceConfig, toast: &FloatingToast) 
 pub fn build_page(
     parent: &ApplicationWindow,
     guide: &QuickGuide,
-    toast: &FloatingToast,
+    toast: &ToastController,
 ) -> ScrolledWindow {
     let scroll = make_page_scroll();
 

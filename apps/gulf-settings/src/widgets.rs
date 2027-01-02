@@ -2,9 +2,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, ApplicationWindow, Box as GtkBox, Button, DropDown, EventControllerMotion,
-    EventControllerScroll, EventControllerScrollFlags, Expander, Label, Orientation, PolicyType,
+    EventControllerScroll, EventControllerScrollFlags, Expander, Label, Orientation,
     ScrolledWindow, SpinButton, Widget, Window,
 };
+pub use gulf_ui::{set_css_flag, ToastController};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,80 +42,9 @@ pub fn make_badge(badge: StatusBadge) -> Label {
     lbl
 }
 
-pub fn set_css_flag<W: IsA<Widget>>(widget: &W, class_name: &str, enabled: bool) {
-    if enabled {
-        widget.add_css_class(class_name);
-    } else {
-        widget.remove_css_class(class_name);
-    }
-}
-
-/// Floating bottom-center toast pill inside `gtk4::Overlay`.
-/// Never shifts page geometry and auto-fades after 2 seconds.
-#[derive(Clone)]
-pub struct FloatingToast {
-    label: Label,
-    gen: Rc<Cell<u64>>,
-}
-
-impl FloatingToast {
-    pub fn new() -> Self {
-        let label = Label::new(None);
-        label.add_css_class("floating-toast");
-        label.set_halign(Align::Center);
-        label.set_valign(Align::End);
-        label.set_margin_bottom(20);
-        label.set_can_target(false);
-        label.set_visible(false);
-        label.set_wrap(true);
-        label.set_max_width_chars(56);
-        Self {
-            label,
-            gen: Rc::new(Cell::new(0)),
-        }
-    }
-
-    pub fn widget(&self) -> &Label {
-        &self.label
-    }
-
-    pub fn show(&self, message: &str) {
-        self.display(message, false);
-    }
-
-    pub fn show_error(&self, message: &str) {
-        self.display(message, true);
-    }
-
-    fn display(&self, message: &str, is_error: bool) {
-        self.label.set_text(message);
-        set_css_flag(&self.label, "toast-error", is_error);
-        self.label.set_visible(true);
-
-        let next = self.gen.get().wrapping_add(1);
-        self.gen.set(next);
-        let gen_c = self.gen.clone();
-        let lbl_c = self.label.clone();
-        glib::timeout_add_local_once(Duration::from_millis(2000), move || {
-            if gen_c.get() == next {
-                lbl_c.set_visible(false);
-            }
-        });
-    }
-}
-
 /// Main right-pane scroller: vertical-only, kinetic, never overflows horizontally.
 pub fn make_page_scroll() -> ScrolledWindow {
-    let scroll = ScrolledWindow::new();
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_overlay_scrolling(true);
-    scroll.set_propagate_natural_height(false);
-    scroll.set_propagate_natural_width(false);
-    scroll.set_min_content_width(0);
-    scroll.set_kinetic_scrolling(true);
-    scroll.set_hexpand(true);
-    scroll.set_vexpand(true);
-    scroll
+    gulf_ui::page_scroll()
 }
 
 /// Forwards vertical scroll (touchpad two-finger / wheel) to the enclosing
@@ -258,45 +188,47 @@ impl SettingRow {
         badge: Option<StatusBadge>,
         control: &W,
     ) -> Self {
-        let root = GtkBox::new(Orientation::Horizontal, 14);
-        root.add_css_class("setting-row");
-        root.set_valign(Align::Center);
-        root.set_hexpand(true);
+        let root = if let Some(b) = badge {
+            let root = GtkBox::new(Orientation::Horizontal, 14);
+            root.add_css_class("setting-row");
+            root.set_valign(Align::Center);
+            root.set_hexpand(true);
 
-        let text_col = GtkBox::new(Orientation::Vertical, 2);
-        text_col.set_hexpand(true);
-        text_col.set_valign(Align::Center);
+            let text_col = GtkBox::new(Orientation::Vertical, 2);
+            text_col.set_hexpand(true);
+            text_col.set_valign(Align::Center);
 
-        let title_line = GtkBox::new(Orientation::Horizontal, 7);
-        title_line.set_valign(Align::Center);
+            let title_line = GtkBox::new(Orientation::Horizontal, 7);
+            title_line.set_valign(Align::Center);
 
-        let title_lbl = Label::new(Some(title));
-        title_lbl.add_css_class("setting-title");
-        title_lbl.set_halign(Align::Start);
-        title_lbl.set_xalign(0.0);
-        title_lbl.set_hexpand(true);
-        title_lbl.set_wrap(true);
-        title_line.append(&title_lbl);
-
-        if let Some(b) = badge {
+            let title_lbl = Label::new(Some(title));
+            title_lbl.add_css_class("setting-title");
+            title_lbl.set_halign(Align::Start);
+            title_lbl.set_xalign(0.0);
+            title_lbl.set_hexpand(true);
+            title_lbl.set_wrap(true);
+            title_line.append(&title_lbl);
             title_line.append(&make_badge(b));
-        }
 
-        let sub_lbl = Label::new(Some(subtitle));
-        sub_lbl.add_css_class("setting-subtitle");
-        sub_lbl.set_halign(Align::Start);
-        sub_lbl.set_xalign(0.0);
-        sub_lbl.set_hexpand(true);
-        sub_lbl.set_wrap(true);
+            let sub_lbl = Label::new(Some(subtitle));
+            sub_lbl.add_css_class("setting-subtitle");
+            sub_lbl.set_halign(Align::Start);
+            sub_lbl.set_xalign(0.0);
+            sub_lbl.set_hexpand(true);
+            sub_lbl.set_wrap(true);
 
-        text_col.append(&title_line);
-        text_col.append(&sub_lbl);
+            text_col.append(&title_line);
+            text_col.append(&sub_lbl);
 
-        control.set_valign(Align::Center);
-        control.set_halign(Align::End);
-        control.set_hexpand(false);
-        root.append(&text_col);
-        root.append(control);
+            control.set_valign(Align::Center);
+            control.set_halign(Align::End);
+            control.set_hexpand(false);
+            root.append(&text_col);
+            root.append(control);
+            root
+        } else {
+            gulf_ui::setting_row(title, subtitle, control)
+        };
 
         if !hover_help.is_empty() {
             guide.attach_hover(&root, title, hover_help);
@@ -313,33 +245,7 @@ impl SettingRow {
         hover_help: &str,
         control: &W,
     ) -> Self {
-        let root = GtkBox::new(Orientation::Vertical, 8);
-        root.add_css_class("setting-row");
-        root.set_hexpand(true);
-
-        let text_col = GtkBox::new(Orientation::Vertical, 2);
-        text_col.set_hexpand(true);
-
-        let title_lbl = Label::new(Some(title));
-        title_lbl.add_css_class("setting-title");
-        title_lbl.set_halign(Align::Start);
-        title_lbl.set_xalign(0.0);
-        title_lbl.set_wrap(true);
-
-        let sub_lbl = Label::new(Some(subtitle));
-        sub_lbl.add_css_class("setting-subtitle");
-        sub_lbl.set_halign(Align::Start);
-        sub_lbl.set_xalign(0.0);
-        sub_lbl.set_wrap(true);
-
-        text_col.append(&title_lbl);
-        text_col.append(&sub_lbl);
-
-        control.set_halign(Align::Start);
-        control.set_hexpand(true);
-
-        root.append(&text_col);
-        root.append(control);
+        let root = gulf_ui::setting_row_stacked(title, subtitle, control);
 
         if !hover_help.is_empty() {
             guide.attach_hover(&root, title, hover_help);
@@ -430,74 +336,20 @@ impl HelpActionButton {
 }
 
 pub fn make_page_header(title: &str, subtitle: &str) -> GtkBox {
-    let header = GtkBox::new(Orientation::Vertical, 3);
-    header.set_margin_bottom(4);
-    header.set_margin_end(42);
-
-    let title_lbl = Label::new(Some(title));
-    title_lbl.add_css_class("page-title");
-    title_lbl.set_halign(Align::Start);
-    title_lbl.set_xalign(0.0);
-    title_lbl.set_wrap(true);
-
-    let sub_lbl = Label::new(Some(subtitle));
-    sub_lbl.add_css_class("page-subtitle");
-    sub_lbl.set_halign(Align::Start);
-    sub_lbl.set_xalign(0.0);
-    sub_lbl.set_wrap(true);
-
-    header.append(&title_lbl);
-    header.append(&sub_lbl);
-    header
+    gulf_ui::page_header(title, subtitle)
 }
 
 pub fn make_section_card(title: &str, subtitle: Option<&str>) -> GtkBox {
-    let card = GtkBox::new(Orientation::Vertical, 10);
-    card.add_css_class("section-card");
-
-    if !title.is_empty() || subtitle.is_some() {
-        let hdr = GtkBox::new(Orientation::Vertical, 2);
-        if !title.is_empty() {
-            let t = Label::new(Some(title));
-            t.add_css_class("section-title");
-            t.set_halign(Align::Start);
-            t.set_xalign(0.0);
-            t.set_wrap(true);
-            hdr.append(&t);
-        }
-        if let Some(sub) = subtitle {
-            let s = Label::new(Some(sub));
-            s.add_css_class("section-subtitle");
-            s.set_halign(Align::Start);
-            s.set_xalign(0.0);
-            s.set_wrap(true);
-            hdr.append(&s);
-        }
-        card.append(&hdr);
-    }
-
-    card
+    gulf_ui::glass_card(title, subtitle)
 }
 
 /// Collapsible 3-tier `Advanced` expander (collapsed by default).
 pub fn make_advanced_expander(title: &str) -> (Expander, GtkBox) {
-    let expander = Expander::new(Some(title));
-    expander.add_css_class("advanced-expander");
-    expander.set_expanded(false);
-
-    let inner = GtkBox::new(Orientation::Vertical, 10);
-    inner.set_margin_top(6);
-    inner.set_margin_bottom(8);
-    inner.set_margin_start(6);
-    inner.set_margin_end(6);
-    expander.set_child(Some(&inner));
-    (expander, inner)
+    gulf_ui::advanced_expander(title)
 }
 
 pub fn make_divider() -> GtkBox {
-    let line = GtkBox::new(Orientation::Horizontal, 0);
-    line.add_css_class("row-divider");
-    line
+    gulf_ui::divider()
 }
 
 /// Modern GTK4 modal confirmation dialog.

@@ -1,7 +1,7 @@
 use crate::state;
 use crate::widgets::{
     make_advanced_expander, make_divider, make_page_header, make_page_scroll, make_section_card,
-    pass_scroll_to_parent, set_css_flag, FloatingToast, QuickGuide, SettingRow,
+    pass_scroll_to_parent, set_css_flag, ToastController, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -514,7 +514,7 @@ fn query_battery_limit() -> BatteryLimitState {
     }
 }
 
-fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &FloatingToast) {
+fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &ToastController) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -631,7 +631,7 @@ fn render_app_streams(container: &GtkBox, streams: Vec<AppStream>, toast: &Float
     }
 }
 
-pub fn build_page(guide: &QuickGuide, toast: &FloatingToast) -> ScrolledWindow {
+pub fn build_page(guide: &QuickGuide, toast: &ToastController) -> ScrolledWindow {
     let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
