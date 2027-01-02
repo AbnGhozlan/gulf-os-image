@@ -14,6 +14,11 @@ COPY apps/gulf-shell/Cargo.toml ./Cargo.toml
 COPY apps/gulf-shell/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release
 
+WORKDIR /build/gulf-settings
+COPY apps/gulf-settings/Cargo.toml ./Cargo.toml
+COPY apps/gulf-settings/src ./src
+RUN CARGO_HOME=/tmp/cargo cargo build --release
+
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
@@ -101,13 +106,14 @@ RUN chmod 0755 /usr/bin/gulf-session && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 
-# تثبيت greetd + cage + أيقونات Adwaita + OpenSSL ونسخ gulf-greeter و gulf-shell وخلفيات الدخول ونظام PIN
+# تثبيت greetd + cage + أيقونات Adwaita + OpenSSL ونسخ gulf-greeter و gulf-shell و gulf-settings وخلفيات الدخول ونظام PIN
 RUN dnf install -y greetd cage adwaita-icon-theme openssl && \
     dnf clean all && \
     rm -rf /var/cache/dnf /var/cache/libdnf5
 
 COPY --from=greeter-builder /build/greeter/target/release/gulf-greeter /usr/bin/gulf-greeter
 COPY --from=greeter-builder /build/gulf-shell/target/release/gulf-shell /usr/bin/gulf-shell
+COPY --from=greeter-builder /build/gulf-settings/target/release/gulf-settings /usr/bin/gulf-settings
 COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
 COPY greeter/system/pam-greetd /etc/pam.d/greetd
@@ -122,7 +128,7 @@ RUN set -eux && \
     grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
     mkdir -p /var/lib/gulf-os/greeter-state && \
     chmod 1777 /var/lib/gulf-os/greeter-state && \
-    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
+    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
     chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
     systemctl mask kmsconvt@.service && \
     (systemctl disable getty@tty1.service || true) && \

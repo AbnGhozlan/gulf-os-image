@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gulf Settings
+Name[ar]=إعدادات الخليج
+Comment=Configure Gulf AI, Companion, Entry Modes, Network, and System Time Machine
+Comment[ar]=إعدادات ذكاء الخليج، الرفيق، أوضاع الدخول، الشبكة وآلة الزمن
+Exec=/usr/bin/gulf-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;System;DesktopSettings;
+Keywords=gulf;settings;ai;gemini;ollama;companion;studio;modes;clipboard;wifi;qr;bluetooth;bootc;rollback;update;bios;
+StartupNotify=true
