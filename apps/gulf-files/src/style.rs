@@ -454,7 +454,7 @@ button.list-col-hdr:hover {
 
 /* ── Grid & List File Items ─────────────────────────────────────────── */
 
-button.file-grid-tile {
+.file-grid-tile {
     background-color: rgba(255, 255, 255, 0.34);
     background-image: none;
     box-shadow: none;
@@ -465,21 +465,21 @@ button.file-grid-tile {
     transition: all 160ms ease;
 }
 
-button.file-grid-tile:hover {
+.file-grid-tile:hover {
     background-color: rgba(255, 255, 255, 0.72);
     background-image: none;
     box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
     border-color: rgba(255, 255, 255, 0.75);
 }
 
-button.file-grid-tile.selected {
+.file-grid-tile.selected {
     background-color: rgba(13, 148, 136, 0.16);
     background-image: none;
     box-shadow: none;
     border-color: #0d9488;
 }
 
-button.file-list-row {
+.file-list-row {
     background-color: rgba(255, 255, 255, 0.24);
     background-image: none;
     box-shadow: none;
@@ -491,17 +491,162 @@ button.file-list-row {
     transition: all 160ms ease;
 }
 
-button.file-list-row:hover {
+.file-list-row:hover {
     background-color: rgba(255, 255, 255, 0.68);
     background-image: none;
     box-shadow: none;
     border-color: rgba(255, 255, 255, 0.60);
 }
 
-button.file-list-row.selected {
+.file-list-row.selected {
     background-color: rgba(13, 148, 136, 0.16);
     background-image: none;
     box-shadow: none;
+    border-color: #0d9488;
+}
+
+/* ── Tabs, Subfolders Chip, Drag-and-Drop & Eject ───────────────────── */
+
+.tab-strip {
+    background-color: rgba(255, 255, 255, 0.22);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+    padding: 4px 10px;
+}
+
+.tab-pill {
+    background-color: rgba(255, 255, 255, 0.42);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.50);
+    border-radius: 9px;
+    color: #475569;
+    padding: 2px 6px 2px 9px;
+    min-height: 26px;
+    transition: all 160ms ease;
+}
+
+.tab-pill:hover {
+    background-color: rgba(255, 255, 255, 0.72);
+    color: #0f172a;
+}
+
+.tab-pill.active {
+    background-color: rgba(13, 148, 136, 0.16);
+    border-color: rgba(13, 148, 136, 0.44);
+    color: #0f172a;
+}
+
+.tab-pill-label {
+    font-size: 12px;
+    font-weight: 600;
+}
+
+button.tab-close-btn,
+button.tab-add-btn {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    color: #475569;
+    padding: 1px 4px;
+    min-width: 22px;
+    min-height: 22px;
+    font-size: 13px;
+    font-weight: 700;
+    transition: all 160ms ease;
+}
+
+button.tab-close-btn:hover,
+button.tab-add-btn:hover {
+    background-color: rgba(255, 255, 255, 0.78);
+    background-image: none;
+    box-shadow: none;
+    color: #0f172a;
+}
+
+button.subfolders-chip {
+    background-color: rgba(15, 23, 42, 0.06);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    border-radius: 999px;
+    color: #475569;
+    padding: 2px 9px;
+    min-height: 24px;
+    font-size: 11px;
+    font-weight: 700;
+    transition: all 160ms ease;
+}
+
+button.subfolders-chip:hover {
+    background-color: rgba(255, 255, 255, 0.80);
+    background-image: none;
+    box-shadow: none;
+    color: #0f172a;
+}
+
+button.subfolders-chip.active {
+    background-color: rgba(13, 148, 136, 0.18);
+    background-image: none;
+    box-shadow: none;
+    border-color: #0d9488;
+    color: #0f172a;
+}
+
+.drop-target-hover {
+    border: 2px solid #0d9488;
+    background-color: rgba(13, 148, 136, 0.16);
+}
+
+.drive-row {
+    background-color: transparent;
+}
+
+button.drive-eject-btn {
+    background-color: rgba(255, 255, 255, 0.42);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 9px;
+    color: #475569;
+    padding: 3px 6px;
+    min-width: 26px;
+    min-height: 26px;
+    transition: all 160ms ease;
+}
+
+button.drive-eject-btn:hover {
+    background-color: rgba(220, 38, 38, 0.14);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(220, 38, 38, 0.36);
+    color: #b91c1c;
+}
+
+.submenu-box {
+    background-color: rgba(15, 23, 42, 0.04);
+    border-left: 2px solid rgba(13, 148, 136, 0.36);
+    border-radius: 8px;
+    padding: 2px 4px 2px 6px;
+    margin: 2px 4px 4px 10px;
+}
+
+.open-with-row {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 6px 10px;
+    transition: all 160ms ease;
+}
+
+.open-with-row:hover {
+    background-color: rgba(255, 255, 255, 0.72);
+    border-color: rgba(15, 23, 42, 0.08);
+}
+
+.open-with-row.selected {
+    background-color: rgba(13, 148, 136, 0.16);
     border-color: #0d9488;
 }
 
@@ -940,22 +1085,98 @@ button.tag-nav-btn.active {{
 .storage-sub, .file-meta-label, .empty-state-sub, .quick-look-meta, .crumb-sep {{
     color: {text_secondary};
 }}
-button.file-grid-tile, button.file-list-row {{
+.file-grid-tile, .file-list-row {{
     background-color: rgba(30, 41, 59, 0.34);
     background-image: none;
     box-shadow: none;
     color: {text_primary};
 }}
-button.file-grid-tile:hover, button.file-list-row:hover {{
+.file-grid-tile:hover, .file-list-row:hover {{
     background-color: {hover_bg};
     background-image: none;
     box-shadow: none;
     border-color: {border};
 }}
-button.file-grid-tile.selected, button.file-list-row.selected {{
+.file-grid-tile.selected, .file-list-row.selected {{
     background-color: {accent_soft};
     background-image: none;
     box-shadow: none;
+    border-color: {accent_hex};
+}}
+.tab-strip {{
+    background-color: rgba(15, 23, 42, 0.22);
+    border-bottom-color: {divider};
+}}
+.tab-pill {{
+    background-color: {card_bg};
+    border-color: {border};
+    color: {text_secondary};
+}}
+.tab-pill:hover {{
+    background-color: {hover_bg};
+    color: {text_primary};
+}}
+.tab-pill.active {{
+    background-color: {accent_soft};
+    border-color: {accent_border};
+    color: {text_primary};
+}}
+button.tab-close-btn, button.tab-add-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+}}
+button.tab-close-btn:hover, button.tab-add-btn:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+}}
+button.subfolders-chip {{
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    box-shadow: none;
+    border-color: {border};
+    color: {text_secondary};
+}}
+button.subfolders-chip:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+}}
+button.subfolders-chip.active {{
+    background-color: {accent_soft};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent_hex};
+    color: {text_primary};
+}}
+button.drive-eject-btn {{
+    background-color: {card_bg};
+    background-image: none;
+    box-shadow: none;
+    border-color: {border};
+    color: {text_secondary};
+}}
+button.drive-eject-btn:hover {{
+    background-color: rgba(220, 38, 38, 0.22);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fca5a5;
+}}
+.submenu-box {{
+    background-color: rgba(255, 255, 255, 0.05);
+    border-left-color: {accent_border};
+}}
+.open-with-row:hover {{
+    background-color: {hover_bg};
+    border-color: {border};
+}}
+.open-with-row.selected {{
+    background-color: {accent_soft};
     border-color: {accent_hex};
 }}
 .file-thumb-frame {{
@@ -1063,15 +1284,23 @@ button.tag-chip-toggle.active {{
     css.push_str(&format!(
         r#"
 .pane-container.active-pane,
-button.file-grid-tile.selected,
-button.file-list-row.selected,
+.file-grid-tile.selected,
+.file-list-row.selected,
+.tab-pill.active,
+.open-with-row.selected,
+.drop-target-hover,
+button.subfolders-chip.active,
 button.toolbar-btn.active,
 button.tag-chip-toggle.active,
 button.transfer-pill:hover {{
     border-color: {accent_hex};
 }}
-button.file-grid-tile.selected,
-button.file-list-row.selected,
+.file-grid-tile.selected,
+.file-list-row.selected,
+.tab-pill.active,
+.open-with-row.selected,
+.drop-target-hover,
+button.subfolders-chip.active,
 button.toolbar-btn.active,
 button.capsule-btn.active,
 button.tag-nav-btn.active,

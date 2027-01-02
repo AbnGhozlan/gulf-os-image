@@ -1,32 +1,40 @@
 mod fs_ops;
 mod git_status;
 mod icons;
+mod open_with;
 mod pane;
 mod quick_look;
 mod recent;
 mod shelf;
 mod style;
+mod tabs;
 mod tags;
 mod tidy;
 mod transfers;
 
 use fs_ops::{
-    compute_dir_size_and_count, create_folder, delete_from_trash, empty_trash, ensure_dir_exists,
-    ensure_standard_user_dirs, ensure_trash_dirs_in, format_modified, format_permissions,
-    format_size, list_mounted_drives, move_to_trash, open_detached, open_in_terminal,
-    parse_cli_target, query_disk_usage, remove_path_permanent, rename_entry, restore_from_trash,
-    spawn_bg, trash_root,
+    compute_dir_size_and_count, create_document_from_template, create_folder, decode_drag_paths,
+    delete_from_trash, empty_trash, ensure_dir_exists, ensure_standard_user_dirs,
+    ensure_trash_dirs_in, format_modified, format_permissions, format_size, list_mounted_drives,
+    move_to_trash, open_detached, open_in_terminal, parse_cli_target, query_disk_usage,
+    remove_path_permanent, rename_entry, restore_from_trash, safe_eject_mount, spawn_bg,
+    trash_root,
 };
 use git_status::probe_git_status;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, gio, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, Editable, Entry,
-    EventControllerKey, GestureClick, Label, Orientation, Overflow, Paned, PolicyType, Popover,
-    ProgressBar, PropagationPhase, ScrolledWindow, TextView,
+    gdk, gio, glib, pango, Align, Application, ApplicationWindow, Box as GtkBox, Button,
+    DropTarget, Editable, Entry, EventControllerKey, GestureClick, Image, Label, Orientation,
+    Overflow, Paned, PolicyType, Popover, ProgressBar, PropagationPhase, ScrolledWindow, TextView,
+    WindowHandle,
 };
 use gulf_ui::ToastController;
 use icons::{classify_icon, file_type_label, icon_image};
-use pane::{FilePane, PaneAction, PaneCallbacks, PaneLocation, SortColumn, ViewMode};
+use open_with::{
+    build_open_with_card, detect_mime_type, launch_desktop_app, scan_installed_apps,
+    set_default_app_for_mime,
+};
+use pane::{FilePane, NavDirection, PaneAction, PaneCallbacks, PaneLocation, SortColumn, ViewMode};
 use quick_look::build_quick_look_card;
 use recent::record_opened_file;
 use shelf::{DropShelf, ShelfCallbacks};
@@ -40,6 +48,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tabs::{
+    load_pinned_locations, save_pinned_locations, tab_title, CloseTabResult, TabManager,
+};
 use tags::{home_dir, resolve_input, AliasStore, ResolvedLocation, TagColor, TagStore};
 use tidy::{
     build_organize_dialog_card, default_manifest_path, execute_tidy, has_last_tidy_manifest,
@@ -65,6 +76,7 @@ enum ModalKind {
     Prompt,
     Confirm,
     Properties,
+    OpenWith,
 }
 
 #[derive(Clone)]
@@ -565,7 +577,7 @@ fn parse_cli_args() -> Result<Option<PathBuf>, ExitCode> {
     Ok(target)
 }
 
-fn build_ui(app: &Application, initial_dir: PathBuf) {
+fn build_ui(app: &Application, initial_dir: PathBuf, explicit_cli_target: bool) {
     // Guarantee standard XDG folders and Trash directories exist before UI initializes.
     ensure_standard_user_dirs();
 
@@ -606,15 +618,30 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     root.set_vexpand(true);
     root.set_overflow(Overflow::Hidden);
 
+    // Frameless edge/corner interactive resize handles via Niri/Wayland begin_resize.
+    gulf_ui::attach_window_resize_handles(&win, &root);
+
     let tag_store = Rc::new(RefCell::new(TagStore::load()));
     let alias_store = Rc::new(RefCell::new(AliasStore::load()));
     let clipboard: Rc<RefCell<Option<ClipboardOp>>> = Rc::new(RefCell::new(None));
     let dual_pane_enabled = Rc::new(Cell::new(false));
     let active_pane_idx = Rc::new(Cell::new(0usize));
     let path_edit_active = Rc::new(Cell::new(false));
+    let ctrl_held = Rc::new(Cell::new(false));
     let git_gen = Arc::new(AtomicU64::new(0));
     let modal = ModalHost::new();
     let transfers = TransferManager::new();
+
+    let tab_manager = Rc::new(RefCell::new(TabManager::new(
+        PaneLocation::Directory(initial_dir),
+        load_pinned_locations(),
+        explicit_cli_target,
+    )));
+    let initial_tab_loc = tab_manager
+        .borrow()
+        .active_tab()
+        .map(|t| t.snapshot.location.clone())
+        .unwrap_or_else(|| PaneLocation::Directory(home_dir()));
 
     let toast = ToastController::new(&root);
     toast.add_overlay(modal.widget());
@@ -626,6 +653,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     sidebar.set_hexpand(false);
     sidebar.set_vexpand(true);
 
+    let brand_handle = WindowHandle::new();
     let brand_box = GtkBox::new(Orientation::Horizontal, 8);
     brand_box.set_margin_top(14);
     brand_box.set_margin_bottom(6);
@@ -637,7 +665,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     app_title.set_halign(Align::Start);
     app_title.set_xalign(0.0);
     brand_box.append(&app_title);
-    sidebar.append(&brand_box);
+    brand_handle.set_child(Some(&brand_box));
+    sidebar.append(&brand_handle);
 
     let nav_scroll = ScrolledWindow::new();
     nav_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -772,6 +801,12 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     filter_entry.set_size_request(135, -1);
     filter_entry.set_visible(false);
 
+    let subfolders_chip = Button::with_label("Subfolders");
+    subfolders_chip.add_css_class("subfolders-chip");
+    subfolders_chip.set_focusable(false);
+    subfolders_chip.set_tooltip_text(Some("Search recursively across subfolders"));
+    subfolders_chip.set_visible(false);
+
     let filter_toggle = Button::from_icon_name("system-search-symbolic");
     filter_toggle.add_css_class("inline-search-btn");
     filter_toggle.set_focusable(false);
@@ -782,9 +817,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     address_bar.append(&git_pill);
     address_bar.append(&header_count_pill);
     address_bar.append(&filter_entry);
+    address_bar.append(&subfolders_chip);
     address_bar.append(&filter_toggle);
 
-    // Right Action Cluster: Live Transfer Pill, Neutral Organize, View Switcher, Overflow (⋯), Window Controls
+    // Right Action Cluster: + New Tab (when tab strip hidden), Live Transfer Pill, Neutral Organize, View Switcher, Overflow (⋯), Window Controls
+    let header_new_tab_btn = Button::with_label("+");
+    header_new_tab_btn.add_css_class("tab-add-btn");
+    header_new_tab_btn.set_focusable(false);
+    header_new_tab_btn.set_tooltip_text(Some("New Tab (Ctrl+T)"));
+    header_new_tab_btn.set_visible(false);
+
     let organize_btn = Button::with_label("Organize");
     organize_btn.add_css_class("toolbar-btn");
     organize_btn.set_focusable(false);
@@ -819,11 +861,21 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
     header_bar.append(&nav_capsule);
     header_bar.append(&address_bar);
+    header_bar.append(&header_new_tab_btn);
     header_bar.append(transfers.pill_widget());
     header_bar.append(&organize_btn);
     header_bar.append(&view_switcher);
     header_bar.append(&overflow_btn);
     header_bar.append(&win_ctrl_box);
+
+    let header_handle = WindowHandle::new();
+    header_handle.set_child(Some(&header_bar));
+
+    // Slim frosted tab strip (auto-shown when 2+ tabs or any pinned tab exists)
+    let tab_strip = GtkBox::new(Orientation::Horizontal, 4);
+    tab_strip.add_css_class("tab-strip");
+    tab_strip.set_valign(Align::Center);
+    tab_strip.set_visible(false);
 
     // Dual-pane container (`gtk4::Paned`)
     let paned = Paned::new(Orientation::Horizontal);
@@ -836,6 +888,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     let right_slot: Rc<RefCell<Option<FilePane>>> = Rc::new(RefCell::new(None));
     let shelf_slot: Rc<RefCell<Option<DropShelf>>> = Rc::new(RefCell::new(None));
     let overflow_pop_slot: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
+    let tab_pop_slot: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
 
     let active_pane = {
         let l = left_slot.clone();
@@ -1223,17 +1276,26 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let toast_c = toast.clone();
         let tags_c = tag_store.clone();
         let refresh_c = refresh_both_panes.clone();
+        let ap_focus = active_pane.clone();
         Rc::new(move |target: PathBuf| {
             let current_name = target
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
+            let stem_len = if target.is_dir() {
+                current_name.chars().count() as i32
+            } else {
+                let (stem, _) = fs_ops::split_stem_ext(&current_name, false);
+                stem.chars().count() as i32
+            };
             let m_close = modal_c.clone();
             let m_sub = modal_c.clone();
             let t_sub = toast_c.clone();
             let ts_sub = tags_c.clone();
             let r_sub = refresh_c.clone();
+            let ap_c = ap_focus.clone();
+            let ap_sub = ap_focus.clone();
             let p_sub = target.clone();
             let (card, entry) = build_prompt_card(
                 "Rename Item",
@@ -1241,7 +1303,12 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 &current_name,
                 "New name…",
                 "Rename",
-                move || m_close.close(),
+                move || {
+                    m_close.close();
+                    if let Some(p) = ap_c() {
+                        p.focus_content();
+                    }
+                },
                 move |val| match rename_entry(&p_sub, &val) {
                     Ok(new_path) => {
                         {
@@ -1251,6 +1318,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                         }
                         m_sub.close();
                         r_sub();
+                        if let Some(p) = ap_sub() {
+                            p.select_single_path(&new_path);
+                            p.focus_content();
+                        }
                         t_sub.show("Renamed");
                     }
                     Err(err) => t_sub.show_error(&err),
@@ -1258,6 +1329,67 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             );
             modal_c.show(ModalKind::Prompt, &card);
             entry.grab_focus();
+            entry.select_region(0, stem_len);
+        })
+    };
+
+    let open_with_dialog: Rc<dyn Fn(PathBuf)> = {
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let ap_focus = active_pane.clone();
+        Rc::new(move |file_path: PathBuf| {
+            let mime = detect_mime_type(&file_path);
+            let m_c = modal_c.clone();
+            let t_c = toast_c.clone();
+            let ap_c = ap_focus.clone();
+            let p_bg = file_path.clone();
+            spawn_bg(scan_installed_apps, move |apps| {
+                let m_close = m_c.clone();
+                let m_launch = m_c.clone();
+                let ap_close = ap_c.clone();
+                let ap_launch = ap_c.clone();
+                let t_launch = t_c.clone();
+                let p_launch = p_bg.clone();
+                let mime_launch = mime.clone();
+                let card = build_open_with_card(
+                    &p_bg,
+                    &mime,
+                    apps,
+                    move || {
+                        m_close.close();
+                        if let Some(p) = ap_close() {
+                            p.focus_content();
+                        }
+                    },
+                    move |app, set_default| {
+                        m_launch.close();
+                        if let Some(p) = ap_launch() {
+                            p.focus_content();
+                        }
+                        if let Err(err) = launch_desktop_app(&app, &p_launch) {
+                            t_launch.show_error(&err);
+                            return;
+                        }
+                        record_opened_file(&p_launch);
+                        if set_default {
+                            let id = app.desktop_id.clone();
+                            let m_str = mime_launch.clone();
+                            let app_name = app.name.clone();
+                            let t_def = t_launch.clone();
+                            spawn_bg(
+                                move || set_default_app_for_mime(&id, &m_str),
+                                move |res| match res {
+                                    Ok(()) => {
+                                        t_def.show(&format!("Set {} as default", app_name))
+                                    }
+                                    Err(err) => t_def.show_error(&err),
+                                },
+                            );
+                        }
+                    },
+                );
+                m_c.show(ModalKind::OpenWith, &card);
+            });
         })
     };
 
@@ -1450,6 +1582,480 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         });
     }
 
+    let run_drop_transfer: Rc<dyn Fn(Vec<PathBuf>, PathBuf, bool)> = {
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        let tags_c = tag_store.clone();
+        let xfer_c = transfers.clone();
+        Rc::new(move |sources: Vec<PathBuf>, dest: PathBuf, copy: bool| {
+            let valid: Vec<PathBuf> = sources
+                .into_iter()
+                .filter(|src| {
+                    if src == &dest || dest.starts_with(src) {
+                        return false;
+                    }
+                    if !copy && src.parent() == Some(dest.as_path()) {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            if valid.is_empty() {
+                return;
+            }
+            if copy {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                xfer_c.start_copy(valid, dest, move |snap| {
+                    r();
+                    if snap.status == TransferStatus::Done {
+                        if let Some(msg) = snap.result_message {
+                            t.show(&msg);
+                        }
+                    } else if snap.status == TransferStatus::Cancelled {
+                        t.show("Copy cancelled");
+                    } else if let Some(err) = snap.error {
+                        t.show_error(&err);
+                    }
+                });
+            } else {
+                let t = toast_c.clone();
+                let r = refresh_c.clone();
+                let ts = tags_c.clone();
+                xfer_c.start_move(valid, dest, move |snap| {
+                    if snap.status == TransferStatus::Done {
+                        {
+                            let mut store = ts.borrow_mut();
+                            for (old, new) in &snap.moved_pairs {
+                                store.rekey_path(old, new);
+                            }
+                            let _ = store.save();
+                        }
+                        r();
+                        if let Some(msg) = snap.result_message {
+                            t.show(&msg);
+                        }
+                    } else if snap.status == TransferStatus::Cancelled {
+                        r();
+                        t.show("Move cancelled");
+                    } else if let Some(err) = snap.error {
+                        r();
+                        t.show_error(&err);
+                    }
+                });
+            }
+        })
+    };
+
+    let tab_ui_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let call_rebuild_tabs: Rc<dyn Fn()> = {
+        let slot = tab_ui_slot.clone();
+        Rc::new(move || {
+            let cb_opt = { slot.borrow().clone() };
+            if let Some(cb) = cb_opt {
+                cb();
+            }
+        })
+    };
+
+    let sync_active_tab_snapshot: Rc<dyn Fn()> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        Rc::new(move || {
+            let snap = { ls.borrow().as_ref().map(|p| p.export_snapshot()) };
+            if let Some(s) = snap {
+                tm.borrow_mut().update_active_snapshot(s);
+            }
+        })
+    };
+
+    let switch_to_tab: Rc<dyn Fn(usize)> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        let sync_snap = sync_active_tab_snapshot.clone();
+        let sync_c = sync_header.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |target_idx: usize| {
+            sync_snap();
+            let snap = { tm.borrow_mut().select_tab(target_idx).map(|t| t.snapshot.clone()) };
+            if let Some(s) = snap {
+                let lp = { ls.borrow().clone() };
+                if let Some(pane) = lp {
+                    pane.restore_snapshot(&s);
+                }
+                sync_c();
+                rebuild();
+            }
+        })
+    };
+
+    let open_new_tab: Rc<dyn Fn(PaneLocation)> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        let sync_snap = sync_active_tab_snapshot.clone();
+        let sync_c = sync_header.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |loc: PaneLocation| {
+            sync_snap();
+            let snap = {
+                let mut mgr = tm.borrow_mut();
+                let idx = mgr.open_tab(loc, true);
+                mgr.tabs().get(idx).map(|t| t.snapshot.clone())
+            };
+            if let Some(s) = snap {
+                let lp = { ls.borrow().clone() };
+                if let Some(pane) = lp {
+                    pane.restore_snapshot(&s);
+                }
+                sync_c();
+                rebuild();
+            }
+        })
+    };
+
+    let close_tab_at: Rc<dyn Fn(usize)> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        let win_c = win.clone();
+        let toast_c = toast.clone();
+        let sync_snap = sync_active_tab_snapshot.clone();
+        let sync_c = sync_header.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |idx: usize| {
+            sync_snap();
+            let (res, snap) = {
+                let mut mgr = tm.borrow_mut();
+                let r = mgr.close_tab(idx);
+                let s = mgr.active_tab().map(|t| t.snapshot.clone());
+                (r, s)
+            };
+            match res {
+                CloseTabResult::LastTabCloseWindow => win_c.close(),
+                CloseTabResult::PinnedBlocked => {
+                    toast_c.show("Unpin this tab before closing it");
+                }
+                CloseTabResult::Switched(_) => {
+                    if let Some(s) = snap {
+                        let lp = { ls.borrow().clone() };
+                        if let Some(pane) = lp {
+                            pane.restore_snapshot(&s);
+                        }
+                    }
+                    sync_c();
+                    rebuild();
+                }
+            }
+        })
+    };
+
+    let cycle_tab: Rc<dyn Fn(bool)> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        let sync_snap = sync_active_tab_snapshot.clone();
+        let sync_c = sync_header.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |forward: bool| {
+            let count = tm.borrow().tabs().len();
+            if count <= 1 {
+                return;
+            }
+            sync_snap();
+            let snap = {
+                let mut mgr = tm.borrow_mut();
+                if forward {
+                    mgr.cycle_next();
+                } else {
+                    mgr.cycle_prev();
+                }
+                mgr.active_tab().map(|t| t.snapshot.clone())
+            };
+            if let Some(s) = snap {
+                let lp = { ls.borrow().clone() };
+                if let Some(pane) = lp {
+                    pane.restore_snapshot(&s);
+                }
+                sync_c();
+                rebuild();
+            }
+        })
+    };
+
+    let toggle_pin_tab: Rc<dyn Fn(usize)> = {
+        let tm = tab_manager.clone();
+        let toast_c = toast.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |idx: usize| {
+            let (pinned_res, pinned_locs) = {
+                let mut mgr = tm.borrow_mut();
+                let res = mgr.toggle_pin(idx);
+                (res, mgr.pinned_locations())
+            };
+            if let Some(is_pinned) = pinned_res {
+                if let Err(err) = save_pinned_locations(&pinned_locs) {
+                    toast_c.show_error(&err);
+                } else {
+                    toast_c.show(if is_pinned {
+                        "Tab pinned"
+                    } else {
+                        "Tab unpinned"
+                    });
+                }
+                rebuild();
+            }
+        })
+    };
+
+    let close_other_tabs_fn: Rc<dyn Fn(usize)> = {
+        let tm = tab_manager.clone();
+        let ls = left_slot.clone();
+        let sync_snap = sync_active_tab_snapshot.clone();
+        let sync_c = sync_header.clone();
+        let rebuild = call_rebuild_tabs.clone();
+        Rc::new(move |keep_idx: usize| {
+            sync_snap();
+            let snap = {
+                let mut mgr = tm.borrow_mut();
+                mgr.close_other_tabs(keep_idx);
+                mgr.active_tab().map(|t| t.snapshot.clone())
+            };
+            if let Some(s) = snap {
+                let lp = { ls.borrow().clone() };
+                if let Some(pane) = lp {
+                    pane.restore_snapshot(&s);
+                }
+            }
+            sync_c();
+            rebuild();
+        })
+    };
+
+    let rebuild_tab_strip: Rc<dyn Fn()> = {
+        let strip = tab_strip.clone();
+        let hdr_add = header_new_tab_btn.clone();
+        let tm = tab_manager.clone();
+        let pop_slot = tab_pop_slot.clone();
+        let switch_c = switch_to_tab.clone();
+        let open_c = open_new_tab.clone();
+        let close_c = close_tab_at.clone();
+        let pin_c = toggle_pin_tab.clone();
+        let close_oth_c = close_other_tabs_fn.clone();
+        let ap = active_pane.clone();
+
+        Rc::new(move || {
+            let old_pop = { pop_slot.borrow_mut().take() };
+            if let Some(p) = old_pop {
+                p.popdown();
+                p.unparent();
+            }
+            while let Some(child) = strip.first_child() {
+                strip.remove(&child);
+            }
+
+            let (tabs_vec, active_idx, show_strip) = {
+                let mgr = tm.borrow();
+                (mgr.tabs().to_vec(), mgr.active_index(), mgr.should_show_strip())
+            };
+
+            strip.set_visible(show_strip);
+            hdr_add.set_visible(!show_strip);
+            if !show_strip {
+                return;
+            }
+
+            for (idx, tab) in tabs_vec.iter().enumerate() {
+                let pill = GtkBox::new(Orientation::Horizontal, 5);
+                pill.add_css_class("tab-pill");
+                gulf_ui::set_css_flag(&pill, "active", idx == active_idx);
+                pill.set_valign(Align::Center);
+
+                if tab.pinned {
+                    let pin_ico = Image::from_icon_name("view-pin-symbolic");
+                    pin_ico.set_pixel_size(12);
+                    pill.append(&pin_ico);
+                } else {
+                    let ico_name = match &tab.snapshot.location {
+                        PaneLocation::Recent => "document-open-recent-symbolic",
+                        PaneLocation::Trash => "user-trash-symbolic",
+                        PaneLocation::Tag(_) => "starred-symbolic",
+                        PaneLocation::Directory(_) => "folder-symbolic",
+                    };
+                    let ico = Image::from_icon_name(ico_name);
+                    ico.set_pixel_size(13);
+                    pill.append(&ico);
+                }
+
+                let lbl = Label::new(Some(&tab_title(&tab.snapshot.location)));
+                lbl.add_css_class("tab-pill-label");
+                lbl.set_ellipsize(pango::EllipsizeMode::End);
+                lbl.set_max_width_chars(18);
+                lbl.set_single_line_mode(true);
+                pill.append(&lbl);
+
+                if !tab.pinned && tabs_vec.len() > 1 {
+                    let x_btn = Button::with_label("×");
+                    x_btn.add_css_class("tab-close-btn");
+                    x_btn.set_focusable(false);
+                    x_btn.set_tooltip_text(Some("Close Tab (Ctrl+W)"));
+                    let cc = close_c.clone();
+                    x_btn.connect_clicked(move |_| cc(idx));
+                    pill.append(&x_btn);
+                }
+
+                // Left-click pill to switch tabs
+                {
+                    let sw = switch_c.clone();
+                    let lclick = GestureClick::new();
+                    lclick.set_button(1);
+                    lclick.connect_pressed(move |_, _, _, _| {
+                        sw(idx);
+                    });
+                    pill.add_controller(lclick);
+                }
+
+                // Middle-click unpinned pill to close
+                if !tab.pinned {
+                    let cc = close_c.clone();
+                    let mclick = GestureClick::new();
+                    mclick.set_button(2);
+                    mclick.connect_pressed(move |gesture, _, _, _| {
+                        gesture.set_state(gtk4::EventSequenceState::Claimed);
+                        cc(idx);
+                    });
+                    pill.add_controller(mclick);
+                }
+
+                // Right-click context popover (Pin/Unpin, Duplicate, Close, Close Others)
+                {
+                    let is_pinned = tab.pinned;
+                    let loc_dup = tab.snapshot.location.clone();
+                    let tab_count = tabs_vec.len();
+                    let pill_c = pill.clone();
+                    let slot_c = pop_slot.clone();
+                    let pc = pin_c.clone();
+                    let oc = open_c.clone();
+                    let cc = close_c.clone();
+                    let coc = close_oth_c.clone();
+
+                    let rclick = GestureClick::new();
+                    rclick.set_button(3);
+                    rclick.connect_pressed(move |gesture, _, x, y| {
+                        gesture.set_state(gtk4::EventSequenceState::Claimed);
+                        let old = { slot_c.borrow_mut().take() };
+                        if let Some(p) = old {
+                            p.popdown();
+                            p.unparent();
+                        }
+                        let pop = Popover::new();
+                        pop.add_css_class("context-popover");
+                        pop.set_has_arrow(false);
+                        pop.set_parent(&pill_c);
+                        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                        {
+                            let sc = slot_c.clone();
+                            pop.connect_closed(move |p| {
+                                let mut g = sc.borrow_mut();
+                                if g.as_ref() == Some(p) {
+                                    g.take();
+                                }
+                            });
+                        }
+
+                        let box_v = GtkBox::new(Orientation::Vertical, 2);
+                        box_v.set_size_request(185, -1);
+
+                        let mk_btn = |text: &str| -> Button {
+                            let b = Button::new();
+                            b.add_css_class("context-menu-btn");
+                            let l = Label::new(Some(text));
+                            l.set_halign(Align::Start);
+                            l.set_xalign(0.0);
+                            b.set_child(Some(&l));
+                            b
+                        };
+
+                        let pin_btn = mk_btn(if is_pinned { "Unpin Tab" } else { "Pin Tab" });
+                        {
+                            let pop_x = pop.clone();
+                            let pc_x = pc.clone();
+                            pin_btn.connect_clicked(move |_| {
+                                pop_x.popdown();
+                                pc_x(idx);
+                            });
+                        }
+                        box_v.append(&pin_btn);
+
+                        let dup_btn = mk_btn("Duplicate Tab");
+                        {
+                            let pop_x = pop.clone();
+                            let oc_x = oc.clone();
+                            let loc_x = loc_dup.clone();
+                            dup_btn.connect_clicked(move |_| {
+                                pop_x.popdown();
+                                oc_x(loc_x.clone());
+                            });
+                        }
+                        box_v.append(&dup_btn);
+
+                        if !is_pinned && tab_count > 1 {
+                            box_v.append(&gulf_ui::divider());
+                            let cl_btn = mk_btn("Close Tab");
+                            {
+                                let pop_x = pop.clone();
+                                let cc_x = cc.clone();
+                                cl_btn.connect_clicked(move |_| {
+                                    pop_x.popdown();
+                                    cc_x(idx);
+                                });
+                            }
+                            box_v.append(&cl_btn);
+                        }
+
+                        if tab_count > 1 {
+                            let co_btn = mk_btn("Close Other Tabs");
+                            {
+                                let pop_x = pop.clone();
+                                let coc_x = coc.clone();
+                                co_btn.connect_clicked(move |_| {
+                                    pop_x.popdown();
+                                    coc_x(idx);
+                                });
+                            }
+                            box_v.append(&co_btn);
+                        }
+
+                        pop.set_child(Some(&box_v));
+                        *slot_c.borrow_mut() = Some(pop.clone());
+                        pop.popup();
+                    });
+                    pill.add_controller(rclick);
+                }
+
+                strip.append(&pill);
+            }
+
+            let add_btn = Button::with_label("+");
+            add_btn.add_css_class("tab-add-btn");
+            add_btn.set_focusable(false);
+            add_btn.set_tooltip_text(Some("New Tab (Ctrl+T)"));
+            {
+                let oc = open_c.clone();
+                let ap_c = ap.clone();
+                add_btn.connect_clicked(move |_| {
+                    let loc = ap_c()
+                        .map(|p| p.location())
+                        .unwrap_or_else(|| PaneLocation::Directory(home_dir()));
+                    oc(loc);
+                });
+            }
+            strip.append(&add_btn);
+
+            let drag_spacer = WindowHandle::new();
+            drag_spacer.set_hexpand(true);
+            strip.append(&drag_spacer);
+        })
+    };
+    *tab_ui_slot.borrow_mut() = Some(rebuild_tab_strip.clone());
+
     let make_pane_action_handler = {
         let active_p = active_pane.clone();
         let other_p = other_pane.clone();
@@ -1460,6 +2066,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let refresh_c = refresh_both_panes.clone();
         let sync_c = sync_header.clone();
         let ql_c = open_quick_look.clone();
+        let ow_c = open_with_dialog.clone();
+        let tab_open_c = open_new_tab.clone();
+        let drop_c = run_drop_transfer.clone();
         let rename_c = open_rename_prompt.clone();
         let mkdir_c = open_new_folder_prompt.clone();
         let alias_c = open_alias_prompt.clone();
@@ -1477,53 +2086,28 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     toast_c.show_error(&err);
                 }
             }
+            PaneAction::OpenWith(p) => ow_c(p),
+            PaneAction::OpenInNewTab(loc) => tab_open_c(loc),
             PaneAction::QuickLook(p) => ql_c(p),
             PaneAction::CopyToOtherPane(paths) => {
                 let Some(dest) = other_p().and_then(|p| p.current_dir()) else {
                     toast_c.show_error("Open a folder in the other pane first.");
                     return;
                 };
-                let t = toast_c.clone();
-                let r = refresh_c.clone();
-                xfer_c.start_copy(paths, dest, move |snap| {
-                    r();
-                    if snap.status == TransferStatus::Done {
-                        t.show("Copied to other pane");
-                    } else if snap.status == TransferStatus::Cancelled {
-                        t.show("Copy cancelled");
-                    } else if let Some(err) = snap.error {
-                        t.show_error(&err);
-                    }
-                });
+                drop_c(paths, dest, true);
             }
             PaneAction::MoveToOtherPane(paths) => {
                 let Some(dest) = other_p().and_then(|p| p.current_dir()) else {
                     toast_c.show_error("Open a folder in the other pane first.");
                     return;
                 };
-                let t = toast_c.clone();
-                let r = refresh_c.clone();
-                let ts = tags_c.clone();
-                xfer_c.start_move(paths, dest, move |snap| {
-                    if snap.status == TransferStatus::Done {
-                        {
-                            let mut store = ts.borrow_mut();
-                            for (old, new) in &snap.moved_pairs {
-                                store.rekey_path(old, new);
-                            }
-                            let _ = store.save();
-                        }
-                        r();
-                        t.show("Moved to other pane");
-                    } else if snap.status == TransferStatus::Cancelled {
-                        r();
-                        t.show("Move cancelled");
-                    } else if let Some(err) = snap.error {
-                        r();
-                        t.show_error(&err);
-                    }
-                });
+                drop_c(paths, dest, false);
             }
+            PaneAction::DropTransfer {
+                sources,
+                dest,
+                copy,
+            } => drop_c(sources, dest, copy),
             PaneAction::PinToShelf(paths) => {
                 if let Some(shelf) = shelf_c.borrow().as_ref() {
                     let added = shelf.pin_paths(&paths);
@@ -1636,6 +2220,22 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
             PaneAction::Properties(p) => prop_c(p),
             PaneAction::NewFolder => mkdir_c(),
+            PaneAction::NewDocument(template) => {
+                let Some(dir) = active_p().and_then(|p| p.current_dir()) else {
+                    toast_c.show_error("Open a folder to create a document.");
+                    return;
+                };
+                match create_document_from_template(&dir, template) {
+                    Ok(created) => {
+                        refresh_c();
+                        if let Some(pane) = active_p() {
+                            pane.select_single_path(&created);
+                        }
+                        rename_c(created);
+                    }
+                    Err(err) => toast_c.show_error(&err),
+                }
+            }
             PaneAction::ToggleTag(p, tag) => {
                 let added = {
                     let mut store = tags_c.borrow_mut();
@@ -1656,7 +2256,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     };
 
     let left_pane = FilePane::new(
-        PaneLocation::Directory(initial_dir),
+        initial_tab_loc,
         PaneCallbacks {
             on_focus: {
                 let idx_c = active_pane_idx.clone();
@@ -1669,7 +2269,13 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             },
             on_navigate: {
                 let sync_c = sync_header.clone();
-                Rc::new(move |_| sync_c())
+                let sync_snap = sync_active_tab_snapshot.clone();
+                let rebuild = call_rebuild_tabs.clone();
+                Rc::new(move |_| {
+                    sync_snap();
+                    sync_c();
+                    rebuild();
+                })
             },
             on_action: Rc::new(make_pane_action_handler.clone()),
             is_dual_pane: {
@@ -1677,6 +2283,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 Rc::new(move || d.get())
             },
             tag_store: tag_store.clone(),
+            ctrl_held: ctrl_held.clone(),
         },
     );
 
@@ -1702,6 +2309,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 Rc::new(move || d.get())
             },
             tag_store: tag_store.clone(),
+            ctrl_held: ctrl_held.clone(),
         },
     );
 
@@ -1717,6 +2325,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     // Populate Sidebar Places (auto-ensuring standard directories & Trash exist on click)
     for (label, icon, badge, loc) in places {
         let btn = gulf_ui::sidebar_nav_button(icon, badge, label);
+        btn.set_focusable(false);
         let active_p = active_pane.clone();
         let target = loc.clone();
         btn.connect_clicked(move |_| {
@@ -1731,8 +2340,115 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
             if let Some(pane) = active_p() {
                 pane.navigate_to(target.clone());
+                pane.focus_content();
             }
         });
+
+        // Native Drag-and-Drop onto sidebar Places (Directories and Trash)
+        if matches!(loc, PaneLocation::Directory(_) | PaneLocation::Trash) {
+            let dt = DropTarget::new(
+                String::static_type(),
+                gdk::DragAction::MOVE | gdk::DragAction::COPY,
+            );
+            {
+                let b_e = btn.clone();
+                let loc_e = loc.clone();
+                let ctrl_e = ctrl_held.clone();
+                dt.connect_enter(move |target_dt, _, _| {
+                    b_e.add_css_class("drop-target-hover");
+                    if loc_e == PaneLocation::Trash {
+                        return gdk::DragAction::MOVE;
+                    }
+                    let offered = target_dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    if ctrl_e.get() || offered == gdk::DragAction::COPY {
+                        gdk::DragAction::COPY
+                    } else {
+                        gdk::DragAction::MOVE
+                    }
+                });
+            }
+            {
+                let loc_m = loc.clone();
+                let ctrl_m = ctrl_held.clone();
+                dt.connect_motion(move |target_dt, _, _| {
+                    if loc_m == PaneLocation::Trash {
+                        return gdk::DragAction::MOVE;
+                    }
+                    let offered = target_dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    if ctrl_m.get() || offered == gdk::DragAction::COPY {
+                        gdk::DragAction::COPY
+                    } else {
+                        gdk::DragAction::MOVE
+                    }
+                });
+            }
+            {
+                let b_l = btn.clone();
+                dt.connect_leave(move |_| {
+                    b_l.remove_css_class("drop-target-hover");
+                });
+            }
+            {
+                let b_d = btn.clone();
+                let loc_d = loc.clone();
+                let ctrl_d = ctrl_held.clone();
+                let drop_fn = run_drop_transfer.clone();
+                let toast_d = toast.clone();
+                let refresh_d = refresh_both_panes.clone();
+                dt.connect_drop(move |target_dt, value, _, _| {
+                    b_d.remove_css_class("drop-target-hover");
+                    let Ok(raw) = value.get::<String>() else {
+                        return false;
+                    };
+                    let sources = decode_drag_paths(&raw);
+                    if sources.is_empty() {
+                        return false;
+                    }
+                    match &loc_d {
+                        PaneLocation::Trash => {
+                            let t = toast_d.clone();
+                            let r = refresh_d.clone();
+                            spawn_bg(
+                                move || -> Result<usize, String> {
+                                    let mut count = 0usize;
+                                    for p in sources {
+                                        move_to_trash(&p)?;
+                                        count += 1;
+                                    }
+                                    Ok(count)
+                                },
+                                move |res| match res {
+                                    Ok(n) => {
+                                        r();
+                                        t.show(&format!("Moved {} to Trash", n));
+                                    }
+                                    Err(err) => t.show_error(&err),
+                                },
+                            );
+                            true
+                        }
+                        PaneLocation::Directory(dest) => {
+                            let offered = target_dt
+                                .current_drop()
+                                .map(|d| d.actions())
+                                .unwrap_or(gdk::DragAction::MOVE);
+                            let copy = ctrl_d.get() || offered == gdk::DragAction::COPY;
+                            drop_fn(sources, dest.clone(), copy);
+                            true
+                        }
+                        _ => false,
+                    }
+                });
+            }
+            btn.add_controller(dt);
+        }
+
         nav_box.append(&btn);
         place_buttons.borrow_mut().push((loc, btn));
     }
@@ -1742,6 +2458,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     for tag in TagColor::ALL {
         let btn = Button::new();
         btn.add_css_class("tag-nav-btn");
+        btn.set_focusable(false);
         btn.set_halign(Align::Fill);
         btn.set_hexpand(true);
 
@@ -1938,19 +2655,44 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         });
     }
     {
+        let oc = open_new_tab.clone();
+        let ap = active_pane.clone();
+        header_new_tab_btn.connect_clicked(move |_| {
+            let loc = ap()
+                .map(|p| p.location())
+                .unwrap_or_else(|| PaneLocation::Directory(home_dir()));
+            oc(loc);
+        });
+    }
+    {
         let fe = filter_entry.clone();
+        let sc = subfolders_chip.clone();
         let ap = active_pane.clone();
         filter_toggle.connect_clicked(move |btn| {
             let show = !WidgetExt::is_visible(&fe);
             fe.set_visible(show);
+            sc.set_visible(show);
             gulf_ui::set_css_flag(btn, "active", show);
             if show {
                 fe.grab_focus();
             } else {
                 fe.set_text("");
+                gulf_ui::set_css_flag(&sc, "active", false);
                 if let Some(p) = ap() {
+                    p.set_recursive_search(false);
                     p.set_filter("");
+                    p.focus_content();
                 }
+            }
+        });
+    }
+    {
+        let ap = active_pane.clone();
+        subfolders_chip.connect_clicked(move |btn| {
+            if let Some(p) = ap() {
+                let next = !p.is_recursive_search();
+                gulf_ui::set_css_flag(btn, "active", next);
+                p.set_recursive_search(next);
             }
         });
     }
@@ -2127,7 +2869,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     }
 
     // Assemble main window
-    main_col.append(&header_bar);
+    main_col.append(&header_handle);
+    main_col.append(&tab_strip);
     main_col.append(&paned);
     main_col.append(shelf.widget());
     root.append(&sidebar);
@@ -2137,6 +2880,14 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     // Global Windows & Deepin keyboard shortcuts (strictly guarded while typing!)
     let key_ctrl = EventControllerKey::new();
     key_ctrl.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let ch_rel = ctrl_held.clone();
+        key_ctrl.connect_key_released(move |_, key, _, _| {
+            if key == gdk::Key::Control_L || key == gdk::Key::Control_R {
+                ch_rel.set(false);
+            }
+        });
+    }
     {
         let win_c = win.clone();
         let modal_c = modal.clone();
@@ -2154,11 +2905,22 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let refresh_c = refresh_both_panes.clone();
         let sync_c = sync_header.clone();
         let fe = filter_entry.clone();
+        let sc = subfolders_chip.clone();
         let ft = filter_toggle.clone();
         let set_edit = set_address_edit_mode.clone();
         let edit_flag = path_edit_active.clone();
+        let ch_press = ctrl_held.clone();
+        let tab_new = open_new_tab.clone();
+        let tab_close = close_tab_at.clone();
+        let tab_cycle = cycle_tab.clone();
+        let tm = tab_manager.clone();
 
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if key == gdk::Key::Control_L || key == gdk::Key::Control_R {
+                ch_press.set(true);
+            } else {
+                ch_press.set(mods.contains(gdk::ModifierType::CONTROL_MASK));
+            }
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             let alt = mods.contains(gdk::ModifierType::ALT_MASK);
@@ -2167,24 +2929,35 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             if key == gdk::Key::Escape {
                 if modal_c.is_open() {
                     modal_c.close();
+                    if let Some(p) = ap() {
+                        p.focus_content();
+                    }
                     return glib::Propagation::Stop;
                 }
                 if edit_flag.get() {
                     set_edit(false);
+                    if let Some(p) = ap() {
+                        p.focus_content();
+                    }
                     return glib::Propagation::Stop;
                 }
                 if let Some(p) = ap() {
                     if p.is_path_entry_focused() {
                         p.set_path_edit_mode(false);
+                        p.focus_content();
                         return glib::Propagation::Stop;
                     }
                 }
                 if WidgetExt::is_visible(&fe) {
                     fe.set_text("");
                     fe.set_visible(false);
+                    sc.set_visible(false);
+                    gulf_ui::set_css_flag(&sc, "active", false);
                     gulf_ui::set_css_flag(&ft, "active", false);
                     if let Some(p) = ap() {
+                        p.set_recursive_search(false);
                         p.set_filter("");
+                        p.focus_content();
                     }
                     return glib::Propagation::Stop;
                 }
@@ -2193,6 +2966,9 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
             if modal_c.kind() == ModalKind::QuickLook && key == gdk::Key::space {
                 modal_c.close();
+                if let Some(p) = ap() {
+                    p.focus_content();
+                }
                 return glib::Propagation::Stop;
             }
 
@@ -2212,12 +2988,35 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
             if ctrl && (key == gdk::Key::f || key == gdk::Key::F) {
                 fe.set_visible(true);
+                sc.set_visible(true);
                 gulf_ui::set_css_flag(&ft, "active", true);
                 fe.grab_focus();
                 return glib::Propagation::Stop;
             }
 
-            // NEVER intercept Backspace, Space, Ctrl+A, etc. while any text input has focus.
+            // Tab shortcuts (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab)
+            if ctrl && !alt && (key == gdk::Key::t || key == gdk::Key::T) {
+                let loc = ap()
+                    .map(|p| p.location())
+                    .unwrap_or_else(|| PaneLocation::Directory(home_dir()));
+                tab_new(loc);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && !alt && (key == gdk::Key::w || key == gdk::Key::W) {
+                let active_i = tm.borrow().active_index();
+                tab_close(active_i);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && !alt && key == gdk::Key::ISO_Left_Tab {
+                tab_cycle(false);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && !alt && key == gdk::Key::Tab {
+                tab_cycle(!shift);
+                return glib::Propagation::Stop;
+            }
+
+            // NEVER intercept Backspace, Arrows, Space, Type-Ahead, etc. while any text input has focus.
             if typing {
                 return glib::Propagation::Proceed;
             }
@@ -2225,6 +3024,22 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let Some(pane) = ap() else {
                 return glib::Propagation::Proceed;
             };
+
+            if !ctrl && !alt {
+                let nav_dir = match key {
+                    gdk::Key::Left => Some(NavDirection::Left),
+                    gdk::Key::Right => Some(NavDirection::Right),
+                    gdk::Key::Up => Some(NavDirection::Up),
+                    gdk::Key::Down => Some(NavDirection::Down),
+                    gdk::Key::Home => Some(NavDirection::Home),
+                    gdk::Key::End => Some(NavDirection::End),
+                    _ => None,
+                };
+                if let Some(dir) = nav_dir {
+                    pane.navigate_keyboard(dir, shift);
+                    return glib::Propagation::Stop;
+                }
+            }
 
             if key == gdk::Key::BackSpace {
                 if pane.can_go_back() {
@@ -2373,75 +3188,324 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 return glib::Propagation::Stop;
             }
 
+            // Type-ahead find on printable filename characters (guarded against text inputs above)
+            if !ctrl && !alt {
+                if let Some(ch) = key.to_unicode() {
+                    if ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                        pane.typeahead_char(ch);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
             glib::Propagation::Proceed
         });
     }
     win.add_controller(key_ctrl);
 
-    // Populate storage usage & mounted drives asynchronously
-    {
-        let home_bg = home_dir();
+    // Populate storage usage & mounted drives asynchronously (with Safe Eject & D&D)
+    let drive_pop_slot: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
+    let refresh_storage_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let refresh_storage_and_drives: Rc<dyn Fn()> = {
         let bar_c = storage_bar.clone();
         let sub_c = storage_sub.clone();
         let drives_c = drives_box.clone();
         let ap = active_pane.clone();
-        spawn_bg(
-            move || (query_disk_usage(&home_bg), list_mounted_drives()),
-            move |(usage, drives)| {
-                if let Some((total, avail)) = usage {
-                    let used = total.saturating_sub(avail);
-                    let frac = if total > 0 {
-                        (used as f64 / total as f64).clamp(0.0, 1.0)
+        let ls = left_slot.clone();
+        let rs = right_slot.clone();
+        let toast_c = toast.clone();
+        let pop_slot = drive_pop_slot.clone();
+        let ctrl_c = ctrl_held.clone();
+        let drop_fn = run_drop_transfer.clone();
+        let self_slot = refresh_storage_slot.clone();
+
+        Rc::new(move || {
+            let home_bg = home_dir();
+            let bar_x = bar_c.clone();
+            let sub_x = sub_c.clone();
+            let drives_x = drives_c.clone();
+            let ap_x = ap.clone();
+            let ls_x = ls.clone();
+            let rs_x = rs.clone();
+            let toast_x = toast_c.clone();
+            let pop_x = pop_slot.clone();
+            let ctrl_x = ctrl_c.clone();
+            let drop_x = drop_fn.clone();
+            let self_x = self_slot.clone();
+
+            spawn_bg(
+                move || (query_disk_usage(&home_bg), list_mounted_drives()),
+                move |(usage, drives)| {
+                    if let Some((total, avail)) = usage {
+                        let used = total.saturating_sub(avail);
+                        let frac = if total > 0 {
+                            (used as f64 / total as f64).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        bar_x.set_fraction(frac);
+                        gulf_ui::set_css_flag(&bar_x, "usage-warn", frac >= 0.78 && frac < 0.90);
+                        gulf_ui::set_css_flag(&bar_x, "usage-crit", frac >= 0.90);
+                        sub_x.set_text(&format!(
+                            "{} free of {}",
+                            format_size(avail),
+                            format_size(total)
+                        ));
                     } else {
-                        0.0
-                    };
-                    bar_c.set_fraction(frac);
-                    gulf_ui::set_css_flag(&bar_c, "usage-warn", frac >= 0.78 && frac < 0.90);
-                    gulf_ui::set_css_flag(&bar_c, "usage-crit", frac >= 0.90);
-                    sub_c.set_text(&format!("{} free of {}", format_size(avail), format_size(total)));
-                } else {
-                    sub_c.set_text("Storage ready");
-                }
-
-                if !drives.is_empty() {
-                    for (name, path) in drives {
-                        let btn = Button::with_label(&name);
-                        btn.add_css_class("drive-btn");
-                        let row = GtkBox::new(Orientation::Horizontal, 6);
-                        let ico = gtk4::Image::from_icon_name("drive-removable-media-symbolic");
-                        ico.set_pixel_size(14);
-                        let lbl = Label::new(Some(&name));
-                        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                        lbl.set_halign(Align::Start);
-                        row.append(&ico);
-                        row.append(&lbl);
-                        btn.set_child(Some(&row));
-
-                        let ap_d = ap.clone();
-                        btn.connect_clicked(move |_| {
-                            if let Some(pane) = ap_d() {
-                                pane.navigate_to(PaneLocation::Directory(path.clone()));
-                            }
-                        });
-                        drives_c.append(&btn);
+                        sub_x.set_text("Storage ready");
                     }
-                    drives_c.set_visible(true);
-                }
-            },
-        );
-    }
 
+                    while let Some(child) = drives_x.first_child() {
+                        drives_x.remove(&child);
+                    }
+
+                    if !drives.is_empty() {
+                        for (name, path) in drives {
+                            let row_wrap = GtkBox::new(Orientation::Horizontal, 4);
+                            row_wrap.add_css_class("drive-row");
+
+                            let btn = Button::new();
+                            btn.add_css_class("drive-btn");
+                            btn.set_focusable(false);
+                            btn.set_hexpand(true);
+                            let inner = GtkBox::new(Orientation::Horizontal, 6);
+                            let ico = Image::from_icon_name("drive-removable-media-symbolic");
+                            ico.set_pixel_size(14);
+                            let lbl = Label::new(Some(&name));
+                            lbl.set_ellipsize(pango::EllipsizeMode::End);
+                            lbl.set_halign(Align::Start);
+                            inner.append(&ico);
+                            inner.append(&lbl);
+                            btn.set_child(Some(&inner));
+
+                            {
+                                let ap_d = ap_x.clone();
+                                let p_d = path.clone();
+                                btn.connect_clicked(move |_| {
+                                    if let Some(pane) = ap_d() {
+                                        pane.navigate_to(PaneLocation::Directory(p_d.clone()));
+                                        pane.focus_content();
+                                    }
+                                });
+                            }
+
+                            // Allow dropping files directly onto removable USB drives
+                            {
+                                let dt = DropTarget::new(
+                                    String::static_type(),
+                                    gdk::DragAction::MOVE | gdk::DragAction::COPY,
+                                );
+                                let b_e = btn.clone();
+                                let c_e = ctrl_x.clone();
+                                dt.connect_enter(move |target_dt, _, _| {
+                                    b_e.add_css_class("drop-target-hover");
+                                    let offered = target_dt
+                                        .current_drop()
+                                        .map(|d| d.actions())
+                                        .unwrap_or(gdk::DragAction::MOVE);
+                                    if c_e.get() || offered == gdk::DragAction::COPY {
+                                        gdk::DragAction::COPY
+                                    } else {
+                                        gdk::DragAction::MOVE
+                                    }
+                                });
+                                let c_m = ctrl_x.clone();
+                                dt.connect_motion(move |target_dt, _, _| {
+                                    let offered = target_dt
+                                        .current_drop()
+                                        .map(|d| d.actions())
+                                        .unwrap_or(gdk::DragAction::MOVE);
+                                    if c_m.get() || offered == gdk::DragAction::COPY {
+                                        gdk::DragAction::COPY
+                                    } else {
+                                        gdk::DragAction::MOVE
+                                    }
+                                });
+                                let b_l = btn.clone();
+                                dt.connect_leave(move |_| {
+                                    b_l.remove_css_class("drop-target-hover");
+                                });
+                                let b_dp = btn.clone();
+                                let c_dp = ctrl_x.clone();
+                                let d_fn = drop_x.clone();
+                                let dest_dp = path.clone();
+                                dt.connect_drop(move |target_dt, value, _, _| {
+                                    b_dp.remove_css_class("drop-target-hover");
+                                    let Ok(raw) = value.get::<String>() else {
+                                        return false;
+                                    };
+                                    let sources = decode_drag_paths(&raw);
+                                    if sources.is_empty() {
+                                        return false;
+                                    }
+                                    let offered = target_dt
+                                        .current_drop()
+                                        .map(|d| d.actions())
+                                        .unwrap_or(gdk::DragAction::MOVE);
+                                    let copy = c_dp.get() || offered == gdk::DragAction::COPY;
+                                    d_fn(sources, dest_dp.clone(), copy);
+                                    true
+                                });
+                                btn.add_controller(dt);
+                            }
+
+                            let trigger_eject: Rc<dyn Fn()> = {
+                                let p_ej = path.clone();
+                                let ls_ej = ls_x.clone();
+                                let rs_ej = rs_x.clone();
+                                let t_ej = toast_x.clone();
+                                let s_ej = self_x.clone();
+                                Rc::new(move || {
+                                    let fallback = PaneLocation::Directory(home_dir());
+                                    if let Some(lp) = ls_ej.borrow().clone() {
+                                        if let Some(cur) = lp.current_dir() {
+                                            if cur.starts_with(&p_ej) {
+                                                lp.navigate_to(fallback.clone());
+                                            }
+                                        }
+                                    }
+                                    if let Some(rp) = rs_ej.borrow().clone() {
+                                        if let Some(cur) = rp.current_dir() {
+                                            if cur.starts_with(&p_ej) {
+                                                rp.navigate_to(fallback.clone());
+                                            }
+                                        }
+                                    }
+                                    let p_bg = p_ej.clone();
+                                    let t_done = t_ej.clone();
+                                    let s_done = s_ej.clone();
+                                    spawn_bg(
+                                        move || safe_eject_mount(&p_bg),
+                                        move |res| {
+                                            match res {
+                                                Ok(msg) => t_done.show(&msg),
+                                                Err(err) => t_done.show_error(&err),
+                                            }
+                                            let cb_opt = { s_done.borrow().clone() };
+                                            if let Some(cb) = cb_opt {
+                                                cb();
+                                            }
+                                        },
+                                    );
+                                })
+                            };
+
+                            // Right-click context popover on drive button
+                            {
+                                let b_r = btn.clone();
+                                let pop_s = pop_x.clone();
+                                let ap_r = ap_x.clone();
+                                let p_r = path.clone();
+                                let ej_r = trigger_eject.clone();
+                                let rclick = GestureClick::new();
+                                rclick.set_button(3);
+                                rclick.connect_pressed(move |gesture, _, x, y| {
+                                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                                    let old = { pop_s.borrow_mut().take() };
+                                    if let Some(p) = old {
+                                        p.popdown();
+                                        p.unparent();
+                                    }
+                                    let pop = Popover::new();
+                                    pop.add_css_class("context-popover");
+                                    pop.set_has_arrow(false);
+                                    pop.set_parent(&b_r);
+                                    pop.set_pointing_to(Some(&gdk::Rectangle::new(
+                                        x as i32, y as i32, 1, 1,
+                                    )));
+                                    {
+                                        let ps = pop_s.clone();
+                                        pop.connect_closed(move |p| {
+                                            let mut g = ps.borrow_mut();
+                                            if g.as_ref() == Some(p) {
+                                                g.take();
+                                            }
+                                        });
+                                    }
+                                    let box_v = GtkBox::new(Orientation::Vertical, 2);
+                                    box_v.set_size_request(190, -1);
+
+                                    let open_b = Button::new();
+                                    open_b.add_css_class("context-menu-btn");
+                                    let ol = Label::new(Some("Open"));
+                                    ol.set_halign(Align::Start);
+                                    open_b.set_child(Some(&ol));
+                                    {
+                                        let pop_o = pop.clone();
+                                        let ap_o = ap_r.clone();
+                                        let p_o = p_r.clone();
+                                        open_b.connect_clicked(move |_| {
+                                            pop_o.popdown();
+                                            if let Some(pane) = ap_o() {
+                                                pane.navigate_to(PaneLocation::Directory(
+                                                    p_o.clone(),
+                                                ));
+                                            }
+                                        });
+                                    }
+
+                                    let eject_b = Button::new();
+                                    eject_b.add_css_class("context-menu-btn");
+                                    eject_b.add_css_class("danger");
+                                    let el = Label::new(Some("Safe Eject / Unmount"));
+                                    el.set_halign(Align::Start);
+                                    eject_b.set_child(Some(&el));
+                                    {
+                                        let pop_e = pop.clone();
+                                        let ej_c = ej_r.clone();
+                                        eject_b.connect_clicked(move |_| {
+                                            pop_e.popdown();
+                                            ej_c();
+                                        });
+                                    }
+
+                                    box_v.append(&open_b);
+                                    box_v.append(&eject_b);
+                                    pop.set_child(Some(&box_v));
+                                    *pop_s.borrow_mut() = Some(pop.clone());
+                                    pop.popup();
+                                });
+                                btn.add_controller(rclick);
+                            }
+
+                            let eject_btn = Button::from_icon_name("media-eject-symbolic");
+                            eject_btn.add_css_class("drive-eject-btn");
+                            eject_btn.set_focusable(false);
+                            eject_btn.set_tooltip_text(Some("Safe Eject / Unmount"));
+                            {
+                                let ej_c = trigger_eject;
+                                eject_btn.connect_clicked(move |_| ej_c());
+                            }
+
+                            row_wrap.append(&btn);
+                            row_wrap.append(&eject_btn);
+                            drives_x.append(&row_wrap);
+                        }
+                        drives_x.set_visible(true);
+                    } else {
+                        drives_x.set_visible(false);
+                    }
+                },
+            );
+        })
+    };
+    *refresh_storage_slot.borrow_mut() = Some(refresh_storage_and_drives.clone());
+    refresh_storage_and_drives();
+
+    rebuild_tab_strip();
     refresh_tag_counts();
     sync_header();
     win.present();
+    left_pane.focus_content();
 }
 
 fn main() -> ExitCode {
-    let initial_dir = match parse_cli_args() {
-        Ok(Some(p)) => p,
-        Ok(None) => home_dir(),
+    let parsed_cli = match parse_cli_args() {
+        Ok(val) => val,
         Err(code) => return code,
     };
+    let explicit_cli_target = parsed_cli.is_some();
+    let initial_dir = parsed_cli.unwrap_or_else(home_dir);
 
     glib::set_prgname(Some("gulf-files"));
     glib::set_application_name("Gulf Files");
@@ -2451,7 +3515,7 @@ fn main() -> ExitCode {
         .build();
 
     app.connect_activate(move |application| {
-        build_ui(application, initial_dir.clone());
+        build_ui(application, initial_dir.clone(), explicit_cli_target);
     });
 
     let gtk_code = app.run_with_args::<&str>(&[]);

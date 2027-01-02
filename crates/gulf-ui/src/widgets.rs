@@ -3,8 +3,8 @@
 use crate::tokens::{BADGE_ICON_PX, BADGE_SIZE_PX};
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, Align, Box as GtkBox, Button, Expander, GestureClick, Image, Label, Orientation,
-    PolicyType, PropagationPhase, ScrolledWindow, Widget,
+    gdk, Align, Box as GtkBox, Button, EventControllerMotion, EventSequenceState, Expander,
+    GestureClick, Image, Label, Orientation, PolicyType, PropagationPhase, ScrolledWindow, Widget,
 };
 use std::cell::Cell;
 use std::os::unix::process::CommandExt;
@@ -181,6 +181,137 @@ pub fn setting_row_stacked<W: IsA<Widget>>(
     root
 }
 
+pub const RESIZE_EDGE_PX: f64 = 8.0;
+pub const RESIZE_CORNER_PX: f64 = 14.0;
+
+/// Hit-tests pointer coordinates against a frameless window's edges and corners.
+pub fn hit_test_resize_edge(x: f64, y: f64, width: f64, height: f64) -> Option<gdk::SurfaceEdge> {
+    if width <= 0.0 || height <= 0.0 || x < 0.0 || y < 0.0 || x > width || y > height {
+        return None;
+    }
+
+    let left_corner = x <= RESIZE_CORNER_PX;
+    let right_corner = x >= width - RESIZE_CORNER_PX;
+    let top_corner = y <= RESIZE_CORNER_PX;
+    let bottom_corner = y >= height - RESIZE_CORNER_PX;
+
+    if left_corner && top_corner {
+        return Some(gdk::SurfaceEdge::NorthWest);
+    }
+    if right_corner && top_corner {
+        return Some(gdk::SurfaceEdge::NorthEast);
+    }
+    if left_corner && bottom_corner {
+        return Some(gdk::SurfaceEdge::SouthWest);
+    }
+    if right_corner && bottom_corner {
+        return Some(gdk::SurfaceEdge::SouthEast);
+    }
+
+    if x <= RESIZE_EDGE_PX {
+        Some(gdk::SurfaceEdge::West)
+    } else if x >= width - RESIZE_EDGE_PX {
+        Some(gdk::SurfaceEdge::East)
+    } else if y <= RESIZE_EDGE_PX {
+        Some(gdk::SurfaceEdge::North)
+    } else if y >= height - RESIZE_EDGE_PX {
+        Some(gdk::SurfaceEdge::South)
+    } else {
+        None
+    }
+}
+
+/// Maps a resize edge to the matching CSS/Wayland cursor name.
+pub fn resize_cursor_name(edge: Option<gdk::SurfaceEdge>) -> &'static str {
+    match edge {
+        Some(gdk::SurfaceEdge::West | gdk::SurfaceEdge::East) => "ew-resize",
+        Some(gdk::SurfaceEdge::North | gdk::SurfaceEdge::South) => "ns-resize",
+        Some(gdk::SurfaceEdge::NorthWest | gdk::SurfaceEdge::SouthEast) => "nwse-resize",
+        Some(gdk::SurfaceEdge::NorthEast | gdk::SurfaceEdge::SouthWest) => "nesw-resize",
+        _ => "default",
+    }
+}
+
+/// Attaches capture-phase edge hover cursors and left-drag interactive resize to a frameless window.
+pub fn attach_window_resize_handles<W: IsA<gtk4::Window>, R: IsA<Widget>>(
+    window: &W,
+    root_widget: &R,
+) {
+    let win_motion = window.clone().upcast::<gtk4::Window>();
+    let root_motion = root_widget.clone().upcast::<Widget>();
+    let last_cursor = Rc::new(Cell::new("default"));
+
+    let motion = EventControllerMotion::new();
+    motion.set_propagation_phase(PropagationPhase::Capture);
+    {
+        let win_c = win_motion.clone();
+        let root_c = root_motion.clone();
+        let last_c = last_cursor.clone();
+        motion.connect_motion(move |_, x, y| {
+            let edge = if win_c.is_maximized() {
+                None
+            } else {
+                hit_test_resize_edge(x, y, root_c.width() as f64, root_c.height() as f64)
+            };
+            let name = resize_cursor_name(edge);
+            if name != last_c.get() {
+                last_c.set(name);
+                if edge.is_some() {
+                    root_c.set_cursor_from_name(Some(name));
+                } else {
+                    root_c.set_cursor(None);
+                }
+            }
+        });
+    }
+    {
+        let root_c = root_motion.clone();
+        let last_c = last_cursor;
+        motion.connect_leave(move |_| {
+            last_c.set("default");
+            root_c.set_cursor(None);
+        });
+    }
+    root_widget.add_controller(motion);
+
+    let win_click = window.clone().upcast::<gtk4::Window>();
+    let root_click = root_widget.clone().upcast::<Widget>();
+    let press = GestureClick::new();
+    press.set_button(1);
+    press.set_propagation_phase(PropagationPhase::Capture);
+    press.connect_pressed(move |gesture, n_press, x, y| {
+        if n_press != 1 || win_click.is_maximized() {
+            return;
+        }
+        let Some(edge) =
+            hit_test_resize_edge(x, y, root_click.width() as f64, root_click.height() as f64)
+        else {
+            return;
+        };
+        let Some(surface) = NativeExt::surface(&win_click) else {
+            return;
+        };
+        let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() else {
+            return;
+        };
+        let pt = gtk4::graphene::Point::new(x as f32, y as f32);
+        let (sx, sy) = root_click
+            .compute_point(&win_click, &pt)
+            .map(|p| (p.x() as f64, p.y() as f64))
+            .unwrap_or((x, y));
+        gesture.set_state(EventSequenceState::Claimed);
+        toplevel.begin_resize(
+            edge,
+            gesture.device().as_ref(),
+            1,
+            sx,
+            sy,
+            gesture.current_event_time(),
+        );
+    });
+    root_widget.add_controller(press);
+}
+
 fn spawn_niri_action(args: &[&str]) {
     let _ = Command::new("niri")
         .arg("msg")
@@ -229,7 +360,9 @@ pub fn window_controls<F: Fn() + 'static>(on_close: F) -> GtkBox {
     max_btn.add_css_class("window-max-btn");
     max_btn.set_valign(Align::Center);
     max_btn.set_focusable(false);
-    max_btn.set_tooltip_text(Some("Maximize (Right-click or Shift+Click for 50% / 100%)"));
+    max_btn.set_tooltip_text(Some(
+        "Maximize (Right-click: Float / Tile, Shift+Click: Cycle Width)",
+    ));
 
     let shift_pressed = Rc::new(Cell::new(false));
     {
@@ -259,7 +392,7 @@ pub fn window_controls<F: Fn() + 'static>(on_close: F) -> GtkBox {
         let rclick = GestureClick::new();
         rclick.set_button(3);
         rclick.connect_pressed(|_, _, _, _| {
-            spawn_niri_action(&["switch-preset-column-width"]);
+            spawn_niri_action(&["toggle-window-floating"]);
         });
         max_btn.add_controller(rclick);
     }

@@ -17,9 +17,10 @@ pub use theme::{
 pub use toast::ToastController;
 pub use tokens::{AccentPreset, AccentTokens, GlassSurfaceTokens, SurfaceMode};
 pub use widgets::{
-    advanced_expander, close_button, divider, glass_card, page_header, page_scroll,
-    pastel_icon_badge, set_css_flag, setting_row, setting_row_stacked, sidebar_nav_button,
-    window_controls,
+    advanced_expander, attach_window_resize_handles, close_button, divider, glass_card,
+    hit_test_resize_edge, page_header, page_scroll, pastel_icon_badge, resize_cursor_name,
+    set_css_flag, setting_row, setting_row_stacked, sidebar_nav_button, window_controls,
+    RESIZE_CORNER_PX, RESIZE_EDGE_PX,
 };
 
 #[cfg(test)]
@@ -168,5 +169,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resize_edge_hit_testing_and_cursor_mapping() {
+        use gtk4::gdk::SurfaceEdge;
+
+        let (w, h) = (1000.0, 600.0);
+
+        // Corners (within 14px zone take precedence over edges)
+        assert_eq!(hit_test_resize_edge(0.0, 0.0, w, h), Some(SurfaceEdge::NorthWest));
+        assert_eq!(hit_test_resize_edge(12.0, 12.0, w, h), Some(SurfaceEdge::NorthWest));
+        assert_eq!(hit_test_resize_edge(990.0, 10.0, w, h), Some(SurfaceEdge::NorthEast));
+        assert_eq!(hit_test_resize_edge(10.0, 590.0, w, h), Some(SurfaceEdge::SouthWest));
+        assert_eq!(hit_test_resize_edge(995.0, 595.0, w, h), Some(SurfaceEdge::SouthEast));
+
+        // Edges (within 8px zone)
+        assert_eq!(hit_test_resize_edge(6.0, 300.0, w, h), Some(SurfaceEdge::West));
+        assert_eq!(hit_test_resize_edge(994.0, 300.0, w, h), Some(SurfaceEdge::East));
+        assert_eq!(hit_test_resize_edge(500.0, 5.0, w, h), Some(SurfaceEdge::North));
+        assert_eq!(hit_test_resize_edge(500.0, 595.0, w, h), Some(SurfaceEdge::South));
+
+        // Boundary outside 8px edge zone but inside 14px away from corner
+        assert_eq!(hit_test_resize_edge(12.0, 300.0, w, h), None);
+        assert_eq!(hit_test_resize_edge(500.0, 300.0, w, h), None);
+
+        // Out-of-bounds and zero-size windows
+        assert_eq!(hit_test_resize_edge(-1.0, 100.0, w, h), None);
+        assert_eq!(hit_test_resize_edge(1001.0, 100.0, w, h), None);
+        assert_eq!(hit_test_resize_edge(0.0, 0.0, 0.0, 0.0), None);
+
+        // Cursor names
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::West)), "ew-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::East)), "ew-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::North)), "ns-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::South)), "ns-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::NorthWest)), "nwse-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::SouthEast)), "nwse-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::NorthEast)), "nesw-resize");
+        assert_eq!(resize_cursor_name(Some(SurfaceEdge::SouthWest)), "nesw-resize");
+        assert_eq!(resize_cursor_name(None), "default");
     }
 }

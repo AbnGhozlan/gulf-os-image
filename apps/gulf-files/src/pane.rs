@@ -1,19 +1,23 @@
 //! Reusable self-contained `FilePane` supporting Grid/List views with clickable
 //! column headers, sorting, cohesive vector icons, async `128×128` thumbnails,
-//! virtual `Recent` view, `Ctrl+A` multi-select, and Dual-Pane context menus.
+//! virtual `Recent` view, recursive search, native Drag-and-Drop, reliable
+//! double-click & keyboard arrow navigation, and Dual-Pane context menus.
 
 use crate::fs_ops::{
-    ensure_dir_exists, ensure_trash_dirs_in, format_modified, format_size, is_archive, list_trash,
-    spawn_bg, trash_root,
+    decode_drag_paths, encode_drag_paths, ensure_dir_exists, ensure_trash_dirs_in,
+    format_modified, format_size, is_archive, list_trash, search_directory_recursive, spawn_bg,
+    trash_root, DocumentTemplate, MAX_RECURSIVE_MATCHES,
 };
 use crate::icons::{classify_icon, file_type_label, icon_image};
 use crate::quick_look::{decode_scaled_image, is_image_ext};
 use crate::recent::{collect_default_recent_entries, format_relative_time, now_unix_secs};
+use crate::tabs::PaneSnapshot;
 use crate::tags::{home_dir, TagColor, TagStore};
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, pango, Align, Box as GtkBox, Button, ContentFit, Entry, FlowBox, GestureClick, Image,
-    Label, Orientation, Overflow, Picture, Popover, ScrolledWindow, SelectionMode,
+    gdk, pango, Align, Box as GtkBox, Button, ContentFit, DragSource, DropTarget, Entry,
+    EventSequenceState, FlowBox, GestureClick, Image, Label, Orientation, Overflow, Picture,
+    Popover, ScrolledWindow, SelectionMode, Widget, WidgetPaintable,
 };
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering as CmpOrdering;
@@ -23,12 +27,120 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const THUMB_SIZE_PX: i32 = 128;
 const LIST_COL_TYPE_W: i32 = 124;
 const LIST_COL_SIZE_W: i32 = 86;
 const LIST_COL_MOD_W: i32 = 134;
+
+pub const GRID_TILE_WIDTH_PX: i32 = 128;
+pub const GRID_COL_SPACING_PX: i32 = 10;
+pub const GRID_STRIDE_PX: i32 = GRID_TILE_WIDTH_PX + GRID_COL_SPACING_PX;
+const TYPEAHEAD_RESET_MS: u64 = 900;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+}
+
+/// Computes the exact column count of the homogeneous Grid FlowBox for a given width.
+pub fn compute_grid_columns(container_width_px: i32) -> usize {
+    let usable = container_width_px.max(GRID_TILE_WIDTH_PX);
+    ((usable + GRID_COL_SPACING_PX) / GRID_STRIDE_PX).clamp(1, 16) as usize
+}
+
+/// Computes the next focused/selected index for keyboard navigation in Grid or List view.
+pub fn compute_next_index(
+    current: Option<usize>,
+    count: usize,
+    view_mode: ViewMode,
+    columns: usize,
+    dir: NavDirection,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match dir {
+        NavDirection::Home => return Some(0),
+        NavDirection::End => return Some(count - 1),
+        _ => {}
+    }
+    let Some(idx) = current else {
+        return Some(0);
+    };
+    let idx = idx.min(count - 1);
+    match view_mode {
+        ViewMode::List => match dir {
+            NavDirection::Up | NavDirection::Left => Some(idx.saturating_sub(1)),
+            NavDirection::Down | NavDirection::Right => Some((idx + 1).min(count - 1)),
+            NavDirection::Home => Some(0),
+            NavDirection::End => Some(count - 1),
+        },
+        ViewMode::Grid => {
+            let cols = columns.max(1);
+            match dir {
+                NavDirection::Left => Some(idx.saturating_sub(1)),
+                NavDirection::Right => Some((idx + 1).min(count - 1)),
+                NavDirection::Up => {
+                    if idx >= cols {
+                        Some(idx - cols)
+                    } else {
+                        Some(idx)
+                    }
+                }
+                NavDirection::Down => {
+                    let cur_row = idx / cols;
+                    let last_row = (count - 1) / cols;
+                    if cur_row < last_row {
+                        Some((idx + cols).min(count - 1))
+                    } else {
+                        Some(idx)
+                    }
+                }
+                NavDirection::Home => Some(0),
+                NavDirection::End => Some(count - 1),
+            }
+        }
+    }
+}
+
+/// Finds the first matching item index for type-ahead keyboard jump.
+/// Single-character queries cycle starting after `current`.
+pub fn find_typeahead_index(names: &[&str], query: &str, current: Option<usize>) -> Option<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || names.is_empty() {
+        return None;
+    }
+    let len = names.len();
+    if q.chars().count() == 1 {
+        let start = current.map(|i| (i + 1) % len).unwrap_or(0);
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if names[idx].to_ascii_lowercase().starts_with(&q) {
+                return Some(idx);
+            }
+        }
+        return None;
+    }
+
+    for (idx, name) in names.iter().enumerate() {
+        if name.to_ascii_lowercase().starts_with(&q) {
+            return Some(idx);
+        }
+    }
+    for (idx, name) in names.iter().enumerate() {
+        if name.to_ascii_lowercase().contains(&q) {
+            return Some(idx);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneLocation {
@@ -177,9 +289,16 @@ pub fn sort_entries(
 
 pub enum PaneAction {
     OpenExternal(PathBuf),
+    OpenWith(PathBuf),
+    OpenInNewTab(PaneLocation),
     QuickLook(PathBuf),
     CopyToOtherPane(Vec<PathBuf>),
     MoveToOtherPane(Vec<PathBuf>),
+    DropTransfer {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        copy: bool,
+    },
     PinToShelf(Vec<PathBuf>),
     CopyClipboard(Vec<PathBuf>),
     CutClipboard(Vec<PathBuf>),
@@ -196,6 +315,7 @@ pub enum PaneAction {
     OpenContainingFolder(PathBuf),
     Properties(PathBuf),
     NewFolder,
+    NewDocument(DocumentTemplate),
     ToggleTag(PathBuf, TagColor),
     BookmarkAlias(PathBuf),
     ResolvePathInput(String),
@@ -208,6 +328,7 @@ pub struct PaneCallbacks {
     pub on_action: Rc<dyn Fn(PaneAction)>,
     pub is_dual_pane: Rc<dyn Fn() -> bool>,
     pub tag_store: Rc<RefCell<TagStore>>,
+    pub ctrl_held: Rc<Cell<bool>>,
 }
 
 fn ensure_location_exists(loc: &PaneLocation) {
@@ -373,18 +494,35 @@ fn make_column_header_button(
     (btn, lbl)
 }
 
+fn is_inside_file_item_or_control(widget: &Widget) -> bool {
+    let mut cur = Some(widget.clone());
+    while let Some(w) = cur {
+        if w.has_css_class("file-item") || w.is::<Button>() || w.is::<Entry>() {
+            return true;
+        }
+        cur = w.parent();
+    }
+    false
+}
+
 struct PaneState {
     location: PaneLocation,
     back_stack: Vec<PaneLocation>,
     forward_stack: Vec<PaneLocation>,
     show_hidden: bool,
     filter: String,
+    recursive_search: bool,
     view_mode: ViewMode,
     sort_col: SortColumn,
     sort_dir: SortDirection,
     entries: Vec<FileEntry>,
     selected: HashSet<PathBuf>,
-    item_buttons: Vec<(PathBuf, Button)>,
+    item_widgets: Vec<(PathBuf, GtkBox)>,
+    flow_box: Option<FlowBox>,
+    cursor_index: Option<usize>,
+    anchor_index: Option<usize>,
+    typeahead_buf: String,
+    typeahead_last: Option<Instant>,
     path_edit_mode: bool,
     active_popover: Option<Popover>,
 }
@@ -404,6 +542,7 @@ pub struct FilePane {
     callbacks: Rc<PaneCallbacks>,
     thumb_gen: Arc<AtomicU64>,
     recent_gen: Arc<AtomicU64>,
+    search_gen: Arc<AtomicU64>,
     is_active_ui: Rc<Cell<bool>>,
 }
 
@@ -473,10 +612,13 @@ impl FilePane {
             (SortColumn::Modified, mod_lbl),
         ]);
 
-        // Scrollable file view
+        // Focusable scrollable file view so arrow keys & type-ahead always work
         let scroller = gulf_ui::page_scroll();
         scroller.set_vexpand(true);
         scroller.set_hexpand(true);
+        scroller.set_focusable(true);
+        scroller.set_can_focus(true);
+        scroller.set_focus_on_click(true);
 
         let content_box = GtkBox::new(Orientation::Vertical, 6);
         content_box.set_margin_top(10);
@@ -507,18 +649,25 @@ impl FilePane {
                 forward_stack: Vec::new(),
                 show_hidden: false,
                 filter: String::new(),
+                recursive_search: false,
                 view_mode: ViewMode::Grid,
                 sort_col: SortColumn::Name,
                 sort_dir: SortDirection::Asc,
                 entries: Vec::new(),
                 selected: HashSet::new(),
-                item_buttons: Vec::new(),
+                item_widgets: Vec::new(),
+                flow_box: None,
+                cursor_index: None,
+                anchor_index: None,
+                typeahead_buf: String::new(),
+                typeahead_last: None,
                 path_edit_mode: false,
                 active_popover: None,
             })),
             callbacks,
             thumb_gen: Arc::new(AtomicU64::new(0)),
             recent_gen: Arc::new(AtomicU64::new(0)),
+            search_gen: Arc::new(AtomicU64::new(0)),
             is_active_ui: Rc::new(Cell::new(false)),
         };
 
@@ -532,6 +681,7 @@ impl FilePane {
             let p_c = pane.clone();
             btn.connect_clicked(move |_| {
                 p_c.toggle_sort(col);
+                p_c.focus_content();
             });
         }
 
@@ -554,12 +704,11 @@ impl FilePane {
             bg_click.set_button(1);
             bg_click.connect_pressed(move |_, n_press, x, y| {
                 if let Some(picked) = pane_dbl.scroller.pick(x, y, gtk4::PickFlags::DEFAULT) {
-                    if picked.ancestor(Button::static_type()).is_some()
-                        || picked.ancestor(Entry::static_type()).is_some()
-                    {
+                    if is_inside_file_item_or_control(&picked) {
                         return;
                     }
                 }
+                pane_dbl.focus_content();
                 if n_press == 2 {
                     pane_dbl.go_up();
                 } else if n_press == 1 {
@@ -573,13 +722,120 @@ impl FilePane {
             bg_rclick.set_button(3);
             bg_rclick.connect_pressed(move |_, _, x, y| {
                 if let Some(picked) = pane_ctx.scroller.pick(x, y, gtk4::PickFlags::DEFAULT) {
-                    if picked.ancestor(Button::static_type()).is_some() {
+                    if is_inside_file_item_or_control(&picked) {
                         return;
                     }
                 }
+                pane_ctx.focus_content();
                 pane_ctx.show_empty_context_menu(x, y);
             });
             pane.scroller.add_controller(bg_rclick);
+        }
+
+        // Pane-level Drag-and-Drop target (moves/copies dropped items into current folder or Trash)
+        {
+            let pane_drop = DropTarget::new(
+                String::static_type(),
+                gdk::DragAction::MOVE | gdk::DragAction::COPY,
+            );
+            {
+                let p_c = pane.clone();
+                pane_drop.connect_enter(move |dt, _, _| {
+                    let loc = p_c.location();
+                    if loc.as_dir().is_some() || loc == PaneLocation::Trash {
+                        p_c.root.add_css_class("drop-target-hover");
+                        if loc == PaneLocation::Trash {
+                            return gdk::DragAction::MOVE;
+                        }
+                        let offered = dt
+                            .current_drop()
+                            .map(|d| d.actions())
+                            .unwrap_or(gdk::DragAction::MOVE);
+                        if p_c.callbacks.ctrl_held.get() || offered == gdk::DragAction::COPY {
+                            gdk::DragAction::COPY
+                        } else {
+                            gdk::DragAction::MOVE
+                        }
+                    } else {
+                        gdk::DragAction::empty()
+                    }
+                });
+            }
+            {
+                let p_c = pane.clone();
+                pane_drop.connect_motion(move |dt, _, _| {
+                    let loc = p_c.location();
+                    if loc == PaneLocation::Trash {
+                        return gdk::DragAction::MOVE;
+                    }
+                    if loc.as_dir().is_none() {
+                        return gdk::DragAction::empty();
+                    }
+                    let offered = dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    if p_c.callbacks.ctrl_held.get() || offered == gdk::DragAction::COPY {
+                        gdk::DragAction::COPY
+                    } else {
+                        gdk::DragAction::MOVE
+                    }
+                });
+            }
+            {
+                let root_c = pane.root.clone();
+                pane_drop.connect_leave(move |_| {
+                    root_c.remove_css_class("drop-target-hover");
+                });
+            }
+            {
+                let p_c = pane.clone();
+                pane_drop.connect_drop(move |dt, value, _, _| {
+                    p_c.root.remove_css_class("drop-target-hover");
+                    let Ok(raw) = value.get::<String>() else {
+                        return false;
+                    };
+                    let sources = decode_drag_paths(&raw);
+                    if sources.is_empty() {
+                        return false;
+                    }
+                    let loc = p_c.location();
+                    if loc == PaneLocation::Trash {
+                        (p_c.callbacks.on_action)(PaneAction::Trash(sources));
+                        return true;
+                    }
+                    let Some(dest) = loc.as_dir().map(Path::to_path_buf) else {
+                        return false;
+                    };
+                    let offered = dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    let copy = p_c.callbacks.ctrl_held.get() || offered == gdk::DragAction::COPY;
+                    let filtered: Vec<PathBuf> = sources
+                        .into_iter()
+                        .filter(|src| {
+                            if src == &dest || dest.starts_with(src) {
+                                return false;
+                            }
+                            if !copy && src.parent() == Some(dest.as_path()) {
+                                return false;
+                            }
+                            true
+                        })
+                        .collect();
+                    if filtered.is_empty() {
+                        return false;
+                    }
+                    (p_c.callbacks.on_action)(PaneAction::DropTransfer {
+                        sources: filtered,
+                        dest,
+                        copy,
+                    });
+                    true
+                });
+            }
+            pane.scroller.add_controller(pane_drop);
         }
 
         // Dual-pane path / @alias entry submit
@@ -592,13 +848,16 @@ impl FilePane {
             });
         }
 
-        // Initialize column header labels without firing callbacks before parent slots are wired.
         pane.update_sort_headers();
         pane
     }
 
     pub fn widget(&self) -> &GtkBox {
         &self.root
+    }
+
+    pub fn focus_content(&self) {
+        self.scroller.grab_focus();
     }
 
     pub fn set_show_header(&self, show: bool) {
@@ -645,9 +904,51 @@ impl FilePane {
         self.state.borrow().show_hidden
     }
 
+    pub fn is_recursive_search(&self) -> bool {
+        self.state.borrow().recursive_search
+    }
+
+    pub fn set_recursive_search(&self, enabled: bool) {
+        self.state.borrow_mut().recursive_search = enabled;
+        self.refresh();
+    }
+
     pub fn sort_state(&self) -> (SortColumn, SortDirection) {
         let st = self.state.borrow();
         (st.sort_col, st.sort_dir)
+    }
+
+    pub fn export_snapshot(&self) -> PaneSnapshot {
+        let st = self.state.borrow();
+        PaneSnapshot {
+            location: st.location.clone(),
+            back_stack: st.back_stack.clone(),
+            forward_stack: st.forward_stack.clone(),
+            view_mode: st.view_mode,
+            show_hidden: st.show_hidden,
+            sort_col: st.sort_col,
+            sort_dir: st.sort_dir,
+        }
+    }
+
+    pub fn restore_snapshot(&self, snap: &PaneSnapshot) {
+        ensure_location_exists(&snap.location);
+        {
+            let mut st = self.state.borrow_mut();
+            st.location = snap.location.clone();
+            st.back_stack = snap.back_stack.clone();
+            st.forward_stack = snap.forward_stack.clone();
+            st.view_mode = snap.view_mode;
+            st.show_hidden = snap.show_hidden;
+            st.sort_col = snap.sort_col;
+            st.sort_dir = snap.sort_dir;
+            st.selected.clear();
+            st.cursor_index = None;
+            st.anchor_index = None;
+        }
+        self.set_path_edit_mode(false);
+        self.refresh();
+        self.focus_content();
     }
 
     pub fn toggle_sort(&self, col: SortColumn) {
@@ -692,8 +993,23 @@ impl FilePane {
             .collect()
     }
 
+    pub fn selected_count(&self) -> usize {
+        self.state.borrow().selected.len()
+    }
+
+    pub fn is_path_selected(&self, path: &Path) -> bool {
+        self.state.borrow().selected.contains(path)
+    }
+
     pub fn selected_entry(&self) -> Option<FileEntry> {
         let st = self.state.borrow();
+        if let Some(idx) = st.cursor_index {
+            if let Some(e) = st.entries.get(idx) {
+                if st.selected.contains(&e.path) {
+                    return Some(e.clone());
+                }
+            }
+        }
         st.entries
             .iter()
             .find(|e| st.selected.contains(&e.path))
@@ -703,13 +1019,22 @@ impl FilePane {
     pub fn select_all(&self) {
         let mut st = self.state.borrow_mut();
         st.selected = st.entries.iter().map(|e| e.path.clone()).collect();
-        for (p, btn) in &st.item_buttons {
-            gulf_ui::set_css_flag(btn, "selected", st.selected.contains(p));
+        for (p, w) in &st.item_widgets {
+            gulf_ui::set_css_flag(w, "selected", st.selected.contains(p));
         }
     }
 
     pub fn select_single_path(&self, target: &Path) {
-        self.select_path(target, false);
+        let idx = {
+            let st = self.state.borrow();
+            st.entries.iter().position(|e| e.path == target)
+        };
+        if let Some(i) = idx {
+            self.select_index(i, false, false);
+            self.scroll_index_into_view(i);
+        } else {
+            self.select_path_toggle(target, false);
+        }
     }
 
     pub fn is_path_entry_focused(&self) -> bool {
@@ -757,6 +1082,8 @@ impl FilePane {
                 st.back_stack.push(prev);
                 st.forward_stack.clear();
                 st.selected.clear();
+                st.cursor_index = None;
+                st.anchor_index = None;
                 true
             }
         };
@@ -764,6 +1091,7 @@ impl FilePane {
             self.set_path_edit_mode(false);
             self.refresh();
             (self.callbacks.on_navigate)(&target);
+            self.focus_content();
         }
     }
 
@@ -776,12 +1104,15 @@ impl FilePane {
             let current = std::mem::replace(&mut st.location, prev.clone());
             st.forward_stack.push(current);
             st.selected.clear();
+            st.cursor_index = None;
+            st.anchor_index = None;
             prev
         };
         ensure_location_exists(&target);
         self.set_path_edit_mode(false);
         self.refresh();
         (self.callbacks.on_navigate)(&target);
+        self.focus_content();
     }
 
     pub fn go_forward(&self) {
@@ -793,12 +1124,15 @@ impl FilePane {
             let current = std::mem::replace(&mut st.location, next.clone());
             st.back_stack.push(current);
             st.selected.clear();
+            st.cursor_index = None;
+            st.anchor_index = None;
             next
         };
         ensure_location_exists(&target);
         self.set_path_edit_mode(false);
         self.refresh();
         (self.callbacks.on_navigate)(&target);
+        self.focus_content();
     }
 
     pub fn go_up(&self) {
@@ -817,8 +1151,86 @@ impl FilePane {
     pub fn clear_selection(&self) {
         let mut st = self.state.borrow_mut();
         st.selected.clear();
-        for (_, btn) in &st.item_buttons {
-            btn.remove_css_class("selected");
+        st.cursor_index = None;
+        st.anchor_index = None;
+        for (_, w) in &st.item_widgets {
+            w.remove_css_class("selected");
+        }
+    }
+
+    /// Handles keyboard arrow / Home / End navigation with optional Shift range select.
+    pub fn navigate_keyboard(&self, dir: NavDirection, extend: bool) {
+        let (view_mode, count, current, flow_width) = {
+            let st = self.state.borrow();
+            let fw = st.flow_box.as_ref().map(|f| f.width()).unwrap_or(0);
+            (st.view_mode, st.entries.len(), st.cursor_index, fw)
+        };
+        let container_w = if flow_width > 0 {
+            flow_width
+        } else {
+            (self.scroller.width() - 24).max(GRID_TILE_WIDTH_PX)
+        };
+        let cols = compute_grid_columns(container_w);
+        let Some(next) = compute_next_index(current, count, view_mode, cols, dir) else {
+            return;
+        };
+        self.select_index(next, false, extend);
+        self.scroll_index_into_view(next);
+    }
+
+    /// Jumps selection to the first matching filename while typing letters.
+    pub fn typeahead_char(&self, ch: char) {
+        let now = Instant::now();
+        let target_idx = {
+            let mut st = self.state.borrow_mut();
+            let reset = st
+                .typeahead_last
+                .map(|t| now.duration_since(t) > Duration::from_millis(TYPEAHEAD_RESET_MS))
+                .unwrap_or(true);
+            if reset {
+                st.typeahead_buf.clear();
+            }
+            st.typeahead_buf.push(ch);
+            st.typeahead_last = Some(now);
+            let names: Vec<&str> = st.entries.iter().map(|e| e.name.as_str()).collect();
+            find_typeahead_index(&names, &st.typeahead_buf, st.cursor_index)
+        };
+        if let Some(idx) = target_idx {
+            self.select_index(idx, false, false);
+            self.scroll_index_into_view(idx);
+        }
+    }
+
+    fn scroll_index_into_view(&self, idx: usize) {
+        let widget_opt = {
+            let st = self.state.borrow();
+            st.item_widgets.get(idx).map(|(_, w)| w.clone())
+        };
+        let Some(item_widget) = widget_opt else {
+            return;
+        };
+        let Some(viewport_child) = self.scroller.child() else {
+            return;
+        };
+        let Some(bounds) = item_widget.compute_bounds(&viewport_child) else {
+            return;
+        };
+        let vadj = self.scroller.vadjustment();
+        let item_top = bounds.y() as f64;
+        let item_bottom = item_top + bounds.height() as f64;
+        let view_top = vadj.value();
+        let page = vadj.page_size();
+        if page <= 0.0 {
+            return;
+        }
+        let view_bottom = view_top + page;
+        let pad = 12.0;
+
+        if item_top - pad < view_top {
+            vadj.set_value((item_top - pad).max(vadj.lower()));
+        } else if item_bottom + pad > view_bottom {
+            let max_val = (vadj.upper() - page).max(vadj.lower());
+            vadj.set_value((item_bottom + pad - page).min(max_val));
         }
     }
 
@@ -832,18 +1244,22 @@ impl FilePane {
 
     pub fn refresh(&self) {
         self.close_active_popover();
-        let (loc, show_hidden, filter, sort_col, sort_dir) = {
+        let (loc, show_hidden, filter, recursive, sort_col, sort_dir) = {
             let st = self.state.borrow();
             (
                 st.location.clone(),
                 st.show_hidden,
                 st.filter.clone(),
+                st.recursive_search,
                 st.sort_col,
                 st.sort_dir,
             )
         };
         ensure_location_exists(&loc);
         self.rebuild_breadcrumbs();
+
+        // Cancel any previous async search or recent load
+        let search_gen = self.search_gen.fetch_add(1, Ordering::AcqRel) + 1;
 
         if loc == PaneLocation::Recent {
             let gen = self.recent_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -893,6 +1309,10 @@ impl FilePane {
                         let valid: HashSet<&PathBuf> = entries.iter().map(|e| &e.path).collect();
                         st.selected.retain(|p| valid.contains(p));
                         st.entries = entries;
+                        st.cursor_index = st
+                            .entries
+                            .iter()
+                            .position(|e| st.selected.contains(&e.path));
                     }
                     pane_c.update_sort_headers();
                     pane_c.rebuild_items();
@@ -905,6 +1325,70 @@ impl FilePane {
         // Cancel any in-flight Recent scan when switching away
         self.recent_gen.fetch_add(1, Ordering::AcqRel);
 
+        if recursive && !filter.trim().is_empty() {
+            if let PaneLocation::Directory(dir) = loc.clone() {
+                let pane_c = self.clone();
+                let gen_guard = self.search_gen.clone();
+                let query = filter.clone();
+                self.count_pill.set_text("Searching…");
+                spawn_bg(
+                    move || {
+                        let matches = search_directory_recursive(
+                            &dir,
+                            &query,
+                            show_hidden,
+                            MAX_RECURSIVE_MATCHES,
+                            &gen_guard,
+                            search_gen,
+                        );
+                        matches
+                            .into_iter()
+                            .map(|m| {
+                                let type_label = file_type_label(&m.path, m.is_dir);
+                                FileEntry {
+                                    name: m.name,
+                                    path: m.path,
+                                    is_dir: m.is_dir,
+                                    size: m.size,
+                                    modified: m.modified,
+                                    type_label,
+                                    recent_timestamp: None,
+                                    parent_name: Some(m.rel_parent),
+                                    trash_name: None,
+                                    original_path: None,
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    {
+                        let gen_guard = self.search_gen.clone();
+                        move |mut entries: Vec<FileEntry>| {
+                            if gen_guard.load(Ordering::Acquire) != search_gen {
+                                return;
+                            }
+                            let (sc, sd) = pane_c.sort_state();
+                            sort_entries(&mut entries, sc, sd, true);
+                            {
+                                let mut st = pane_c.state.borrow_mut();
+                                let valid: HashSet<&PathBuf> =
+                                    entries.iter().map(|e| &e.path).collect();
+                                st.selected.retain(|p| valid.contains(p));
+                                st.entries = entries;
+                                st.cursor_index = st
+                                    .entries
+                                    .iter()
+                                    .position(|e| st.selected.contains(&e.path));
+                            }
+                            pane_c.update_sort_headers();
+                            pane_c.rebuild_items();
+                            (pane_c.callbacks.on_action)(PaneAction::EntriesUpdated);
+                        }
+                    },
+                );
+                return;
+            }
+        }
+
         let mut entries = {
             let tags = self.callbacks.tag_store.borrow();
             load_entries_sync(&loc, show_hidden, &filter, &tags)
@@ -915,6 +1399,10 @@ impl FilePane {
             let valid: HashSet<&PathBuf> = entries.iter().map(|e| &e.path).collect();
             st.selected.retain(|p| valid.contains(p));
             st.entries = entries;
+            st.cursor_index = st
+                .entries
+                .iter()
+                .position(|e| st.selected.contains(&e.path));
         }
         self.update_sort_headers();
         self.rebuild_items();
@@ -989,6 +1477,7 @@ impl FilePane {
                     let is_last = idx + 1 == segments.len();
                     let btn = Button::with_label(label);
                     btn.add_css_class("crumb-btn");
+                    btn.set_focusable(false);
                     if is_last {
                         btn.add_css_class("crumb-current");
                     }
@@ -1015,19 +1504,24 @@ impl FilePane {
         }
 
         let gen = self.thumb_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let (entries, view_mode, selected, loc) = {
+        let (entries, view_mode, selected, loc, is_rec_search) = {
             let mut st = self.state.borrow_mut();
-            st.item_buttons.clear();
+            st.item_widgets.clear();
+            st.flow_box = None;
+            let rec = st.recursive_search && !st.filter.trim().is_empty();
             (
                 st.entries.clone(),
                 st.view_mode,
                 st.selected.clone(),
                 st.location.clone(),
+                rec,
             )
         };
 
         let n = entries.len();
-        self.count_pill.set_text(&if n == 1 {
+        self.count_pill.set_text(&if is_rec_search && n >= MAX_RECURSIVE_MATCHES {
+            format!("{}+ items", n)
+        } else if n == 1 {
             "1 item".to_string()
         } else {
             format!("{} items", n)
@@ -1043,29 +1537,41 @@ impl FilePane {
             empty.set_vexpand(true);
             empty.set_margin_top(64);
 
-            let icon = Image::from_icon_name(match loc {
-                PaneLocation::Recent => "document-open-recent-symbolic",
-                PaneLocation::Trash => "user-trash-symbolic",
-                PaneLocation::Tag(_) => "starred-symbolic",
-                PaneLocation::Directory(_) => "folder-open-symbolic",
+            let icon = Image::from_icon_name(if is_rec_search {
+                "system-search-symbolic"
+            } else {
+                match loc {
+                    PaneLocation::Recent => "document-open-recent-symbolic",
+                    PaneLocation::Trash => "user-trash-symbolic",
+                    PaneLocation::Tag(_) => "starred-symbolic",
+                    PaneLocation::Directory(_) => "folder-open-symbolic",
+                }
             });
             icon.set_pixel_size(44);
 
-            let title = Label::new(Some(match loc {
-                PaneLocation::Recent => "No recent files yet",
-                PaneLocation::Trash => "Trash is empty",
-                PaneLocation::Tag(_) => "No items with this tag",
-                PaneLocation::Directory(_) => "This folder is empty",
+            let title = Label::new(Some(if is_rec_search {
+                "No matching items found"
+            } else {
+                match loc {
+                    PaneLocation::Recent => "No recent files yet",
+                    PaneLocation::Trash => "Trash is empty",
+                    PaneLocation::Tag(_) => "No items with this tag",
+                    PaneLocation::Directory(_) => "This folder is empty",
+                }
             }));
             title.add_css_class("empty-state-title");
 
-            let sub = Label::new(Some(match loc {
-                PaneLocation::Recent => {
-                    "Files you open or modify in your folders will appear here."
+            let sub = Label::new(Some(if is_rec_search {
+                "Try a different search term or turn off Subfolders."
+            } else {
+                match loc {
+                    PaneLocation::Recent => {
+                        "Files you open or modify in your folders will appear here."
+                    }
+                    PaneLocation::Trash => "Deleted items will show up here for easy recovery.",
+                    PaneLocation::Tag(_) => "Right-click any file or folder to assign a color tag.",
+                    PaneLocation::Directory(_) => "Double-click empty space to go up a folder.",
                 }
-                PaneLocation::Trash => "Deleted items will show up here for easy recovery.",
-                PaneLocation::Tag(_) => "Right-click any file or folder to assign a color tag.",
-                PaneLocation::Directory(_) => "Double-click empty space to go up a folder.",
             }));
             sub.add_css_class("empty-state-sub");
 
@@ -1078,37 +1584,35 @@ impl FilePane {
 
         let now_ts = now_unix_secs();
         let is_recent = loc == PaneLocation::Recent;
-        let mut new_buttons = Vec::with_capacity(entries.len());
+        let mut new_widgets = Vec::with_capacity(entries.len());
         let mut thumb_jobs: Vec<(PathBuf, Picture, Image)> = Vec::new();
+        let mut created_flow: Option<FlowBox> = None;
 
         match view_mode {
             ViewMode::Grid => {
                 let flow = FlowBox::new();
                 flow.set_selection_mode(SelectionMode::None);
-                flow.set_row_spacing(10);
-                flow.set_column_spacing(10);
-                flow.set_homogeneous(false);
+                flow.set_row_spacing(GRID_COL_SPACING_PX as u32);
+                flow.set_column_spacing(GRID_COL_SPACING_PX as u32);
+                flow.set_homogeneous(true);
                 flow.set_min_children_per_line(1);
                 flow.set_max_children_per_line(16);
                 flow.set_halign(Align::Fill);
                 flow.set_valign(Align::Start);
+                flow.set_focusable(false);
 
-                for entry in &entries {
+                for (idx, entry) in entries.iter().enumerate() {
                     let tags = self.callbacks.tag_store.borrow().tags_for(&entry.path);
-                    let btn = Button::new();
-                    btn.add_css_class("file-grid-tile");
-                    btn.set_size_request(128, 124);
-                    btn.set_halign(Align::Center);
-                    btn.set_valign(Align::Start);
-                    btn.set_focusable(false);
+                    let card = GtkBox::new(Orientation::Vertical, 6);
+                    card.add_css_class("file-item");
+                    card.add_css_class("file-grid-tile");
+                    card.set_size_request(GRID_TILE_WIDTH_PX, 124);
+                    card.set_halign(Align::Fill);
+                    card.set_valign(Align::Fill);
+                    card.set_focusable(false);
                     if selected.contains(&entry.path) {
-                        btn.add_css_class("selected");
+                        card.add_css_class("selected");
                     }
-
-                    let tile = GtkBox::new(Orientation::Vertical, 6);
-                    tile.set_halign(Align::Center);
-                    tile.set_valign(Align::Center);
-                    tile.set_hexpand(true);
 
                     let icon_frame = GtkBox::new(Orientation::Vertical, 0);
                     icon_frame.set_halign(Align::Center);
@@ -1144,39 +1648,42 @@ impl FilePane {
                     name_lbl.set_max_width_chars(14);
                     name_lbl.set_halign(Align::Center);
 
-                    tile.append(&icon_frame);
-                    tile.append(&name_lbl);
+                    card.append(&icon_frame);
+                    card.append(&name_lbl);
 
-                    if is_recent {
-                        if let Some(ref parent) = entry.parent_name {
-                            let pill = Label::new(Some(parent));
-                            pill.add_css_class("recent-parent-pill");
-                            pill.set_halign(Align::Center);
-                            pill.set_ellipsize(pango::EllipsizeMode::End);
-                            pill.set_max_width_chars(13);
-                            tile.append(&pill);
-                        }
+                    if let Some(ref parent) = entry.parent_name {
+                        let pill = Label::new(Some(parent));
+                        pill.add_css_class("recent-parent-pill");
+                        pill.set_halign(Align::Center);
+                        pill.set_ellipsize(pango::EllipsizeMode::Middle);
+                        pill.set_max_width_chars(14);
+                        card.append(&pill);
                     } else if !tags.is_empty() {
                         let dots = make_tag_dots(&tags);
                         dots.set_halign(Align::Center);
-                        tile.append(&dots);
+                        card.append(&dots);
                     }
 
-                    btn.set_child(Some(&tile));
                     if let Some(ref orig) = entry.original_path {
-                        btn.set_tooltip_text(Some(&format!("Original: {}", orig.display())));
+                        card.set_tooltip_text(Some(&format!("Original: {}", orig.display())));
                     } else if is_recent {
                         let rel = entry
                             .recent_timestamp
                             .map(|ts| format_relative_time(ts, now_ts))
                             .unwrap_or_else(|| "—".to_string());
-                        btn.set_tooltip_text(Some(&format!("{}  •  {}", entry.path.display(), rel)));
+                        card.set_tooltip_text(Some(&format!("{}  •  {}", entry.path.display(), rel)));
+                    } else if is_rec_search {
+                        card.set_tooltip_text(Some(&entry.path.to_string_lossy()));
                     }
 
-                    self.attach_item_gestures(&btn, entry);
-                    flow.insert(&btn, -1);
-                    new_buttons.push((entry.path.clone(), btn));
+                    self.attach_item_gestures(&card, idx, entry);
+                    flow.insert(&card, -1);
+                    if let Some(fc) = card.parent() {
+                        fc.set_focusable(false);
+                    }
+                    new_widgets.push((entry.path.clone(), card));
                 }
+                created_flow = Some(flow.clone());
                 self.content_box.append(&flow);
             }
             ViewMode::List => {
@@ -1185,21 +1692,18 @@ impl FilePane {
                 list.set_hexpand(true);
                 list.set_valign(Align::Start);
 
-                for entry in &entries {
+                for (idx, entry) in entries.iter().enumerate() {
                     let tags = self.callbacks.tag_store.borrow().tags_for(&entry.path);
-                    let btn = Button::new();
-                    btn.add_css_class("file-list-row");
-                    btn.set_halign(Align::Fill);
-                    btn.set_hexpand(true);
-                    btn.set_focusable(false);
+                    let row_card = GtkBox::new(Orientation::Horizontal, 10);
+                    row_card.add_css_class("file-item");
+                    row_card.add_css_class("file-list-row");
+                    row_card.set_halign(Align::Fill);
+                    row_card.set_hexpand(true);
+                    row_card.set_valign(Align::Center);
+                    row_card.set_focusable(false);
                     if selected.contains(&entry.path) {
-                        btn.add_css_class("selected");
+                        row_card.add_css_class("selected");
                     }
-
-                    let row = GtkBox::new(Orientation::Horizontal, 10);
-                    row.set_halign(Align::Fill);
-                    row.set_hexpand(true);
-                    row.set_valign(Align::Center);
 
                     // Fixed 22×22 icon slot (left-aligned)
                     let icon_frame = GtkBox::new(Orientation::Horizontal, 0);
@@ -1242,14 +1746,14 @@ impl FilePane {
                     name_lbl.set_single_line_mode(true);
                     name_box.append(&name_lbl);
 
-                    if is_recent {
-                        if let Some(ref parent) = entry.parent_name {
-                            let pill = Label::new(Some(parent));
-                            pill.add_css_class("recent-parent-pill");
-                            pill.set_halign(Align::End);
-                            pill.set_hexpand(false);
-                            name_box.append(&pill);
-                        }
+                    if let Some(ref parent) = entry.parent_name {
+                        let pill = Label::new(Some(parent));
+                        pill.add_css_class("recent-parent-pill");
+                        pill.set_halign(Align::End);
+                        pill.set_hexpand(false);
+                        pill.set_ellipsize(pango::EllipsizeMode::Middle);
+                        pill.set_max_width_chars(24);
+                        name_box.append(&pill);
                     }
                     if !tags.is_empty() {
                         name_box.append(&make_tag_dots(&tags));
@@ -1289,28 +1793,31 @@ impl FilePane {
                     date_lbl.set_xalign(1.0);
                     date_lbl.set_hexpand(false);
 
-                    row.append(&icon_frame);
-                    row.append(&name_box);
-                    row.append(&type_lbl);
-                    row.append(&size_lbl);
-                    row.append(&date_lbl);
-                    btn.set_child(Some(&row));
+                    row_card.append(&icon_frame);
+                    row_card.append(&name_box);
+                    row_card.append(&type_lbl);
+                    row_card.append(&size_lbl);
+                    row_card.append(&date_lbl);
 
                     if let Some(ref orig) = entry.original_path {
-                        btn.set_tooltip_text(Some(&format!("Original: {}", orig.display())));
-                    } else if is_recent {
-                        btn.set_tooltip_text(Some(&entry.path.to_string_lossy()));
+                        row_card.set_tooltip_text(Some(&format!("Original: {}", orig.display())));
+                    } else if is_recent || is_rec_search {
+                        row_card.set_tooltip_text(Some(&entry.path.to_string_lossy()));
                     }
 
-                    self.attach_item_gestures(&btn, entry);
-                    list.append(&btn);
-                    new_buttons.push((entry.path.clone(), btn));
+                    self.attach_item_gestures(&row_card, idx, entry);
+                    list.append(&row_card);
+                    new_widgets.push((entry.path.clone(), row_card));
                 }
                 self.content_box.append(&list);
             }
         }
 
-        self.state.borrow_mut().item_buttons = new_buttons;
+        {
+            let mut st = self.state.borrow_mut();
+            st.item_widgets = new_widgets;
+            st.flow_box = created_flow;
+        }
 
         // Generation-guarded async low-RAM 128×128 thumbnail decoding.
         if !thumb_jobs.is_empty() {
@@ -1350,39 +1857,247 @@ impl FilePane {
         }
     }
 
-    fn attach_item_gestures(&self, btn: &Button, entry: &FileEntry) {
-        let pane_c = self.clone();
-        let entry_c = entry.clone();
-        let lclick = GestureClick::new();
-        lclick.set_button(1);
-        lclick.connect_pressed(move |gesture, n_press, _, _| {
-            (pane_c.callbacks.on_focus)();
-            let ctrl = gesture
-                .current_event_state()
-                .contains(gdk::ModifierType::CONTROL_MASK);
-            pane_c.select_path(&entry_c.path, ctrl);
-            if n_press == 2 {
-                pane_c.activate_entry(&entry_c);
-            }
-        });
-        btn.add_controller(lclick);
+    fn attach_item_gestures(&self, item_box: &GtkBox, idx: usize, entry: &FileEntry) {
+        // Primary click: single selects (Ctrl toggle, Shift range) WITHOUT rebuilding widgets;
+        // double-click ALWAYS opens folder or launches file cleanly.
+        let deferred_collapse = Rc::new(Cell::new(false));
+        {
+            let pane_c = self.clone();
+            let entry_c = entry.clone();
+            let dc_p = deferred_collapse.clone();
+            let dc_r = deferred_collapse;
+            let lclick = GestureClick::new();
+            lclick.set_button(1);
+            lclick.connect_pressed(move |gesture, n_press, _, _| {
+                (pane_c.callbacks.on_focus)();
+                pane_c.focus_content();
+                let mods = gesture.current_event_state();
+                let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
 
-        let pane_r = self.clone();
-        let entry_r = entry.clone();
-        let btn_r = btn.clone();
-        let rclick = GestureClick::new();
-        rclick.set_button(3);
-        rclick.connect_pressed(move |_, _, x, y| {
-            (pane_r.callbacks.on_focus)();
-            if !pane_r.state.borrow().selected.contains(&entry_r.path) {
-                pane_r.select_path(&entry_r.path, false);
+                if n_press == 2 && !ctrl && !shift {
+                    dc_p.set(false);
+                    gesture.set_state(EventSequenceState::Claimed);
+                    pane_c.select_index(idx, false, false);
+                    pane_c.activate_entry(&entry_c);
+                    return;
+                }
+
+                if n_press == 1 {
+                    if shift {
+                        dc_p.set(false);
+                        pane_c.select_index(idx, ctrl, true);
+                    } else if ctrl {
+                        dc_p.set(false);
+                        pane_c.select_index(idx, true, false);
+                    } else if pane_c.is_path_selected(&entry_c.path) && pane_c.selected_count() > 1 {
+                        // Defer collapsing multi-selection so dragging multiple files works seamlessly.
+                        dc_p.set(true);
+                    } else {
+                        dc_p.set(false);
+                        pane_c.select_index(idx, false, false);
+                    }
+                }
+            });
+            let pane_rel = self.clone();
+            lclick.connect_released(move |_, n_press, _, _| {
+                if n_press == 1 && dc_r.replace(false) {
+                    pane_rel.select_index(idx, false, false);
+                }
+            });
+            item_box.add_controller(lclick);
+        }
+
+        // Middle-click folder -> Open in New Tab
+        if entry.is_dir && entry.trash_name.is_none() {
+            let pane_m = self.clone();
+            let dir_m = entry.path.clone();
+            let mclick = GestureClick::new();
+            mclick.set_button(2);
+            mclick.connect_pressed(move |gesture, _, _, _| {
+                (pane_m.callbacks.on_focus)();
+                gesture.set_state(EventSequenceState::Claimed);
+                (pane_m.callbacks.on_action)(PaneAction::OpenInNewTab(PaneLocation::Directory(
+                    dir_m.clone(),
+                )));
+            });
+            item_box.add_controller(mclick);
+        }
+
+        // Right-click context menu
+        {
+            let pane_r = self.clone();
+            let entry_r = entry.clone();
+            let box_r = item_box.clone();
+            let rclick = GestureClick::new();
+            rclick.set_button(3);
+            rclick.connect_pressed(move |gesture, _, x, y| {
+                (pane_r.callbacks.on_focus)();
+                pane_r.focus_content();
+                gesture.set_state(EventSequenceState::Claimed);
+                if !pane_r.is_path_selected(&entry_r.path) {
+                    pane_r.select_index(idx, false, false);
+                }
+                pane_r.show_item_context_menu(&box_r, &entry_r, x, y);
+            });
+            item_box.add_controller(rclick);
+        }
+
+        // Native DragSource for files/folders outside Trash
+        if entry.trash_name.is_none() {
+            let drag = DragSource::new();
+            drag.set_actions(gdk::DragAction::MOVE | gdk::DragAction::COPY);
+            let pane_d = self.clone();
+            let path_d = entry.path.clone();
+            let box_d = item_box.clone();
+            drag.connect_prepare(move |source, _, _| {
+                let paths = if pane_d.is_path_selected(&path_d) {
+                    pane_d.selected_paths()
+                } else {
+                    pane_d.select_index(idx, false, false);
+                    vec![path_d.clone()]
+                };
+                if paths.is_empty() {
+                    return None;
+                }
+                let paintable = WidgetPaintable::new(Some(&box_d));
+                source.set_icon(Some(&paintable), 20, 20);
+                let payload = encode_drag_paths(&paths);
+                Some(gdk::ContentProvider::for_value(&payload.to_value()))
+            });
+            item_box.add_controller(drag);
+        }
+
+        // Native DropTarget on folder cards
+        if entry.is_dir && entry.trash_name.is_none() {
+            let drop_target = DropTarget::new(
+                String::static_type(),
+                gdk::DragAction::MOVE | gdk::DragAction::COPY,
+            );
+            {
+                let box_e = item_box.clone();
+                let ctrl_e = self.callbacks.ctrl_held.clone();
+                drop_target.connect_enter(move |dt, _, _| {
+                    box_e.add_css_class("drop-target-hover");
+                    let offered = dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    if ctrl_e.get() || offered == gdk::DragAction::COPY {
+                        gdk::DragAction::COPY
+                    } else {
+                        gdk::DragAction::MOVE
+                    }
+                });
             }
-            pane_r.show_item_context_menu(&btn_r, &entry_r, x, y);
-        });
-        btn.add_controller(rclick);
+            {
+                let ctrl_m = self.callbacks.ctrl_held.clone();
+                drop_target.connect_motion(move |dt, _, _| {
+                    let offered = dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    if ctrl_m.get() || offered == gdk::DragAction::COPY {
+                        gdk::DragAction::COPY
+                    } else {
+                        gdk::DragAction::MOVE
+                    }
+                });
+            }
+            {
+                let box_l = item_box.clone();
+                drop_target.connect_leave(move |_| {
+                    box_l.remove_css_class("drop-target-hover");
+                });
+            }
+            {
+                let box_dp = item_box.clone();
+                let dest_dir = entry.path.clone();
+                let pane_dp = self.clone();
+                drop_target.connect_drop(move |dt, value, _, _| {
+                    box_dp.remove_css_class("drop-target-hover");
+                    let Ok(raw) = value.get::<String>() else {
+                        return false;
+                    };
+                    let sources = decode_drag_paths(&raw);
+                    let offered = dt
+                        .current_drop()
+                        .map(|d| d.actions())
+                        .unwrap_or(gdk::DragAction::MOVE);
+                    let copy = pane_dp.callbacks.ctrl_held.get() || offered == gdk::DragAction::COPY;
+                    let filtered: Vec<PathBuf> = sources
+                        .into_iter()
+                        .filter(|src| {
+                            if src == &dest_dir || dest_dir.starts_with(src) {
+                                return false;
+                            }
+                            if !copy && src.parent() == Some(dest_dir.as_path()) {
+                                return false;
+                            }
+                            true
+                        })
+                        .collect();
+                    if filtered.is_empty() {
+                        return false;
+                    }
+                    (pane_dp.callbacks.on_action)(PaneAction::DropTransfer {
+                        sources: filtered,
+                        dest: dest_dir.clone(),
+                        copy,
+                    });
+                    true
+                });
+            }
+            item_box.add_controller(drop_target);
+        }
     }
 
-    fn select_path(&self, path: &Path, additive: bool) {
+    fn select_index(&self, idx: usize, toggle: bool, extend_range: bool) {
+        let mut st = self.state.borrow_mut();
+        let Some(target_path) = st.entries.get(idx).map(|e| e.path.clone()) else {
+            return;
+        };
+
+        if extend_range {
+            let anchor = st.anchor_index.unwrap_or(idx).min(st.entries.len() - 1);
+            let (lo, hi) = if anchor <= idx {
+                (anchor, idx)
+            } else {
+                (idx, anchor)
+            };
+            if !toggle {
+                st.selected.clear();
+            }
+            for i in lo..=hi {
+                if let Some(p) = st.entries.get(i).map(|e| e.path.clone()) {
+                    st.selected.insert(p);
+                }
+            }
+            st.cursor_index = Some(idx);
+            if st.anchor_index.is_none() {
+                st.anchor_index = Some(anchor);
+            }
+        } else if toggle {
+            if st.selected.contains(&target_path) {
+                st.selected.remove(&target_path);
+            } else {
+                st.selected.insert(target_path);
+            }
+            st.cursor_index = Some(idx);
+            st.anchor_index = Some(idx);
+        } else {
+            st.selected.clear();
+            st.selected.insert(target_path);
+            st.cursor_index = Some(idx);
+            st.anchor_index = Some(idx);
+        }
+
+        for (p, w) in &st.item_widgets {
+            gulf_ui::set_css_flag(w, "selected", st.selected.contains(p));
+        }
+    }
+
+    fn select_path_toggle(&self, path: &Path, additive: bool) {
         let mut st = self.state.borrow_mut();
         if additive {
             if st.selected.contains(path) {
@@ -1394,8 +2109,10 @@ impl FilePane {
             st.selected.clear();
             st.selected.insert(path.to_path_buf());
         }
-        for (p, btn) in &st.item_buttons {
-            gulf_ui::set_css_flag(btn, "selected", st.selected.contains(p));
+        st.cursor_index = st.entries.iter().position(|e| e.path == path);
+        st.anchor_index = st.cursor_index;
+        for (p, w) in &st.item_widgets {
+            gulf_ui::set_css_flag(w, "selected", st.selected.contains(p));
         }
     }
 
@@ -1407,6 +2124,10 @@ impl FilePane {
 
     fn activate_entry(&self, entry: &FileEntry) {
         if entry.trash_name.is_some() {
+            return;
+        }
+        if !entry.path.exists() {
+            self.refresh();
             return;
         }
         if entry.is_dir {
@@ -1424,7 +2145,7 @@ impl FilePane {
         danger: bool,
         action: PaneAction,
     ) {
-        let btn = Button::with_label(label);
+        let btn = Button::new();
         btn.add_css_class("context-menu-btn");
         if danger {
             btn.add_css_class("danger");
@@ -1447,7 +2168,7 @@ impl FilePane {
         box_v.append(&btn);
     }
 
-    fn show_item_context_menu(&self, anchor: &Button, entry: &FileEntry, x: f64, y: f64) {
+    fn show_item_context_menu(&self, anchor: &GtkBox, entry: &FileEntry, x: f64, y: f64) {
         self.close_active_popover();
         let pop = Popover::new();
         pop.add_css_class("context-popover");
@@ -1456,7 +2177,7 @@ impl FilePane {
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
         let box_v = GtkBox::new(Orientation::Vertical, 2);
-        box_v.set_size_request(218, -1);
+        box_v.set_size_request(224, -1);
 
         if let Some(ref trash_name) = entry.trash_name {
             self.add_menu_item(
@@ -1485,12 +2206,16 @@ impl FilePane {
                 }
             };
             let in_recent = self.location() == PaneLocation::Recent;
+            let in_rec_search = {
+                let st = self.state.borrow();
+                st.recursive_search && !st.filter.trim().is_empty()
+            };
 
             if entry.is_dir {
                 let pane_o = self.clone();
                 let pop_o = pop.clone();
                 let dir_o = entry.path.clone();
-                let btn = Button::with_label("Open Folder");
+                let btn = Button::new();
                 btn.add_css_class("context-menu-btn");
                 let inner = Label::new(Some("Open Folder"));
                 inner.set_halign(Align::Start);
@@ -1500,6 +2225,14 @@ impl FilePane {
                     pane_o.navigate_to(PaneLocation::Directory(dir_o.clone()));
                 });
                 box_v.append(&btn);
+
+                self.add_menu_item(
+                    &pop,
+                    &box_v,
+                    "Open in New Tab",
+                    false,
+                    PaneAction::OpenInNewTab(PaneLocation::Directory(entry.path.clone())),
+                );
             } else {
                 self.add_menu_item(
                     &pop,
@@ -1515,9 +2248,16 @@ impl FilePane {
                     false,
                     PaneAction::OpenExternal(entry.path.clone()),
                 );
+                self.add_menu_item(
+                    &pop,
+                    &box_v,
+                    "Open With…",
+                    false,
+                    PaneAction::OpenWith(entry.path.clone()),
+                );
             }
 
-            if in_recent {
+            if in_recent || in_rec_search {
                 self.add_menu_item(
                     &pop,
                     &box_v,
@@ -1622,7 +2362,7 @@ impl FilePane {
             tag_lbl.set_margin_top(2);
             box_v.append(&tag_lbl);
 
-            let tag_grid = gtk4::FlowBox::new();
+            let tag_grid = FlowBox::new();
             tag_grid.set_selection_mode(SelectionMode::None);
             tag_grid.set_row_spacing(4);
             tag_grid.set_column_spacing(4);
@@ -1681,7 +2421,7 @@ impl FilePane {
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
         let box_v = GtkBox::new(Orientation::Vertical, 2);
-        box_v.set_size_request(200, -1);
+        box_v.set_size_request(218, -1);
 
         match loc {
             PaneLocation::Directory(dir) => {
@@ -1692,6 +2432,57 @@ impl FilePane {
                     false,
                     PaneAction::NewFolder,
                 );
+
+                // Inline collapsible "New Document" submenu (avoids nested Wayland Popovers)
+                let sub_toggle = Button::new();
+                sub_toggle.add_css_class("context-menu-btn");
+                let sub_lbl = Label::new(Some("New Document  ▸"));
+                sub_lbl.set_halign(Align::Start);
+                sub_lbl.set_xalign(0.0);
+                sub_toggle.set_child(Some(&sub_lbl));
+
+                let sub_box = GtkBox::new(Orientation::Vertical, 2);
+                sub_box.add_css_class("submenu-box");
+                sub_box.set_visible(false);
+
+                self.add_menu_item(
+                    &pop,
+                    &sub_box,
+                    "Blank Text File (.txt)",
+                    false,
+                    PaneAction::NewDocument(DocumentTemplate::BlankText),
+                );
+                self.add_menu_item(
+                    &pop,
+                    &sub_box,
+                    "Markdown Note (.md)",
+                    false,
+                    PaneAction::NewDocument(DocumentTemplate::Markdown),
+                );
+                self.add_menu_item(
+                    &pop,
+                    &sub_box,
+                    "Shell Script (.sh)",
+                    false,
+                    PaneAction::NewDocument(DocumentTemplate::ShellScript),
+                );
+
+                {
+                    let sb = sub_box.clone();
+                    let sl = sub_lbl;
+                    sub_toggle.connect_clicked(move |_| {
+                        let show = !WidgetExt::is_visible(&sb);
+                        sb.set_visible(show);
+                        sl.set_text(if show {
+                            "New Document  ▾"
+                        } else {
+                            "New Document  ▸"
+                        });
+                    });
+                }
+                box_v.append(&sub_toggle);
+                box_v.append(&sub_box);
+
                 self.add_menu_item(
                     &pop,
                     &box_v,
@@ -1728,8 +2519,11 @@ impl FilePane {
             PaneLocation::Recent | PaneLocation::Tag(_) => {
                 let pane_c = self.clone();
                 let pop_c = pop.clone();
-                let btn = Button::with_label("Refresh");
+                let btn = Button::new();
                 btn.add_css_class("context-menu-btn");
+                let inner = Label::new(Some("Refresh"));
+                inner.set_halign(Align::Start);
+                btn.set_child(Some(&inner));
                 btn.connect_clicked(move |_| {
                     pop_c.popdown();
                     pane_c.refresh();
@@ -1754,7 +2548,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/{}", name)),
             is_dir,
             size,
-            modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(ts)),
+            modified: Some(UNIX_EPOCH + Duration::from_secs(ts)),
             type_label: kind.to_string(),
             recent_timestamp: None,
             parent_name: None,
@@ -1795,5 +2589,59 @@ mod tests {
         assert_eq!(items[0].name, "Beta");
         assert_eq!(items[1].name, "alpha.pdf");
         assert_eq!(items[2].name, "zeta.txt");
+    }
+
+    #[test]
+    fn computes_grid_columns_accurately() {
+        assert_eq!(compute_grid_columns(100), 1);
+        assert_eq!(compute_grid_columns(128), 1);
+        assert_eq!(compute_grid_columns(265), 1);
+        assert_eq!(compute_grid_columns(266), 2);
+        assert_eq!(compute_grid_columns(690), 5);
+        assert_eq!(compute_grid_columns(4000), 16);
+    }
+
+    #[test]
+    fn grid_and_list_arrow_navigation_across_column_counts() {
+        // Empty and initial selection
+        assert_eq!(compute_next_index(None, 0, ViewMode::Grid, 4, NavDirection::Down), None);
+        assert_eq!(compute_next_index(None, 5, ViewMode::Grid, 4, NavDirection::Right), Some(0));
+        assert_eq!(compute_next_index(Some(2), 5, ViewMode::Grid, 4, NavDirection::Home), Some(0));
+        assert_eq!(compute_next_index(Some(2), 5, ViewMode::Grid, 4, NavDirection::End), Some(4));
+
+        // List View
+        assert_eq!(compute_next_index(Some(0), 5, ViewMode::List, 3, NavDirection::Up), Some(0));
+        assert_eq!(compute_next_index(Some(0), 5, ViewMode::List, 3, NavDirection::Down), Some(1));
+        assert_eq!(compute_next_index(Some(4), 5, ViewMode::List, 3, NavDirection::Down), Some(4));
+        assert_eq!(compute_next_index(Some(2), 5, ViewMode::List, 3, NavDirection::Up), Some(1));
+
+        // Grid View with 3 columns and 8 items (rows: [0,1,2], [3,4,5], [6,7])
+        assert_eq!(compute_next_index(Some(0), 8, ViewMode::Grid, 3, NavDirection::Right), Some(1));
+        assert_eq!(compute_next_index(Some(0), 8, ViewMode::Grid, 3, NavDirection::Left), Some(0));
+        assert_eq!(compute_next_index(Some(1), 8, ViewMode::Grid, 3, NavDirection::Down), Some(4));
+        assert_eq!(compute_next_index(Some(4), 8, ViewMode::Grid, 3, NavDirection::Up), Some(1));
+        assert_eq!(compute_next_index(Some(1), 8, ViewMode::Grid, 3, NavDirection::Up), Some(1));
+        // Partial last row: column 2 row 1 (index 5) clamps down to last item (index 7)
+        assert_eq!(compute_next_index(Some(5), 8, ViewMode::Grid, 3, NavDirection::Down), Some(7));
+        assert_eq!(compute_next_index(Some(7), 8, ViewMode::Grid, 3, NavDirection::Down), Some(7));
+        assert_eq!(compute_next_index(Some(7), 8, ViewMode::Grid, 3, NavDirection::Up), Some(4));
+
+        // Grid View with 5 columns and 12 items
+        assert_eq!(compute_next_index(Some(2), 12, ViewMode::Grid, 5, NavDirection::Down), Some(7));
+        assert_eq!(compute_next_index(Some(9), 12, ViewMode::Grid, 5, NavDirection::Down), Some(11));
+        assert_eq!(compute_next_index(Some(11), 12, ViewMode::Grid, 5, NavDirection::Up), Some(6));
+    }
+
+    #[test]
+    fn finds_typeahead_matches_with_cycling_and_substring_fallback() {
+        let names = ["Alpha.txt", "Archive", "Beta.md", "Gamma.rs", "notes-beta.txt"];
+        assert_eq!(find_typeahead_index(&names, "a", None), Some(0));
+        assert_eq!(find_typeahead_index(&names, "a", Some(0)), Some(1));
+        assert_eq!(find_typeahead_index(&names, "a", Some(1)), Some(0));
+        assert_eq!(find_typeahead_index(&names, "ar", Some(0)), Some(1));
+        assert_eq!(find_typeahead_index(&names, "beta", None), Some(2));
+        assert_eq!(find_typeahead_index(&names, "notes", None), Some(4));
+        assert_eq!(find_typeahead_index(&names, "es-be", None), Some(4));
+        assert_eq!(find_typeahead_index(&names, "zzz", None), None);
     }
 }

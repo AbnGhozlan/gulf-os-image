@@ -2,12 +2,14 @@
 //! and background worker helper (zero `tokio` runtime).
 
 use gtk4::glib;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -816,7 +818,202 @@ pub fn create_archive(
     Ok(out_path)
 }
 
-// ── Storage Usage & Mounted Drives ───────────────────────────────────────────
+// ── New Document Templates ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentTemplate {
+    BlankText,
+    Markdown,
+    ShellScript,
+}
+
+impl DocumentTemplate {
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            DocumentTemplate::BlankText => "New Document.txt",
+            DocumentTemplate::Markdown => "New Note.md",
+            DocumentTemplate::ShellScript => "script.sh",
+        }
+    }
+
+    pub const fn initial_content(self) -> &'static str {
+        match self {
+            DocumentTemplate::BlankText => "",
+            DocumentTemplate::Markdown => "# New Note\n\n",
+            DocumentTemplate::ShellScript => "#!/usr/bin/env bash\nset -euo pipefail\n\n",
+        }
+    }
+
+    pub const fn is_executable(self) -> bool {
+        matches!(self, DocumentTemplate::ShellScript)
+    }
+}
+
+/// Returns a collision-free path for a newly created document (`name.ext`, `name 2.ext`, ...).
+pub fn collision_safe_new_file_path(dest_dir: &Path, default_name: &str) -> PathBuf {
+    let first = dest_dir.join(default_name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = split_stem_ext(default_name, false);
+    let mut n = 2usize;
+    loop {
+        let candidate = dest_dir.join(format!("{} {}{}", stem, n, ext));
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+pub fn create_document_from_template(
+    dest_dir: &Path,
+    template: DocumentTemplate,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Could not prepare destination folder: {}", e))?;
+    let target = collision_safe_new_file_path(dest_dir, template.default_name());
+    fs::write(&target, template.initial_content())
+        .map_err(|e| format!("Could not create document: {}", e))?;
+    if template.is_executable() {
+        let mut perms = fs::metadata(&target)
+            .map_err(|e| format!("Could not read script permissions: {}", e))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&target, perms)
+            .map_err(|e| format!("Could not mark script executable: {}", e))?;
+    }
+    Ok(target)
+}
+
+// ── Deep Recursive Search ────────────────────────────────────────────────────
+
+pub const MAX_RECURSIVE_MATCHES: usize = 500;
+
+#[derive(Debug, Clone)]
+pub struct RecursiveMatch {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub rel_parent: String,
+}
+
+pub fn is_skipped_recursive_dir(name: &str) -> bool {
+    name == ".git" || name == "target"
+}
+
+/// Searches `root` recursively via iterative BFS, skipping `.git`, `target`, and symlinks.
+pub fn search_directory_recursive(
+    root: &Path,
+    query: &str,
+    show_hidden: bool,
+    max_matches: usize,
+    cancel_gen: &AtomicU64,
+    expected_gen: u64,
+) -> Vec<RecursiveMatch> {
+    let query_lc = query.trim().to_ascii_lowercase();
+    if query_lc.is_empty() || max_matches == 0 {
+        return Vec::new();
+    }
+
+    let mut results = Vec::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+
+    while let Some(dir) = queue.pop_front() {
+        if cancel_gen.load(Ordering::Acquire) != expected_gen {
+            return Vec::new();
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if cancel_gen.load(Ordering::Acquire) != expected_gen {
+                return Vec::new();
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).ok();
+            let is_symlink = meta
+                .as_ref()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+
+            if is_dir && !is_symlink && !is_skipped_recursive_dir(&name) {
+                queue.push_back(path.clone());
+            }
+
+            if name.to_ascii_lowercase().contains(&query_lc) {
+                let rel_parent = path
+                    .parent()
+                    .and_then(|p| p.strip_prefix(root).ok())
+                    .map(|rel| {
+                        let s = rel.to_string_lossy();
+                        if s.is_empty() {
+                            ".".to_string()
+                        } else {
+                            s.to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| ".".to_string());
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let modified = meta.as_ref().and_then(|m| m.modified().ok());
+                results.push(RecursiveMatch {
+                    path,
+                    name,
+                    is_dir,
+                    size,
+                    modified,
+                    rel_parent,
+                });
+                if results.len() >= max_matches {
+                    return results;
+                }
+            }
+        }
+    }
+
+    results
+}
+
+// ── Drag-and-Drop Path Codec ─────────────────────────────────────────────────
+
+const DND_PREFIX: &str = "gulf-files-paths\n";
+
+pub fn encode_drag_paths(paths: &[PathBuf]) -> String {
+    let strings: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    let json = serde_json::to_string(&strings).unwrap_or_else(|_| "[]".to_string());
+    format!("{}{}", DND_PREFIX, json)
+}
+
+pub fn decode_drag_paths(raw: &str) -> Vec<PathBuf> {
+    if let Some(payload) = raw.strip_prefix(DND_PREFIX) {
+        if let Ok(items) = serde_json::from_str::<Vec<String>>(payload.trim()) {
+            return items
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        return Vec::new();
+    }
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("file://"))
+        .map(parse_cli_target)
+        .collect()
+}
+
+// ── Storage Usage, Mounted Drives & Safe Eject ───────────────────────────────
 
 pub fn parse_df_output(output: &str) -> Option<(u64, u64)> {
     let line = output.lines().nth(1)?;
@@ -872,6 +1069,133 @@ pub fn list_mounted_drives() -> Vec<(String, PathBuf)> {
     }
     drives.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     drives
+}
+
+pub fn unescape_proc_mount_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            if let Some(code) = raw.get(i + 1..i + 4) {
+                match code {
+                    "040" => {
+                        out.push(' ');
+                        i += 4;
+                        continue;
+                    }
+                    "011" => {
+                        out.push('\t');
+                        i += 4;
+                        continue;
+                    }
+                    "012" => {
+                        out.push('\n');
+                        i += 4;
+                        continue;
+                    }
+                    "134" => {
+                        out.push('\\');
+                        i += 4;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn normalize_mount_key(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if s.len() > 1 {
+        s.trim_end_matches('/').to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn parse_proc_mounts_device(proc_mounts: &str, mount_path: &Path) -> Option<String> {
+    let target = normalize_mount_key(mount_path);
+    for line in proc_mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(dev) = parts.next() else {
+            continue;
+        };
+        let Some(mp_raw) = parts.next() else {
+            continue;
+        };
+        if !dev.starts_with('/') {
+            continue;
+        }
+        let unescaped = unescape_proc_mount_path(mp_raw);
+        let candidate = normalize_mount_key(Path::new(&unescaped));
+        if candidate == target {
+            return Some(dev.to_string());
+        }
+    }
+    None
+}
+
+pub fn find_block_device_for_mount(mount_path: &Path) -> Option<String> {
+    let content = fs::read_to_string("/proc/mounts").ok()?;
+    parse_proc_mounts_device(&content, mount_path)
+}
+
+pub fn safe_eject_mount(mount_path: &Path) -> Result<String, String> {
+    let name = mount_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("drive")
+        .to_string();
+
+    if let Some(dev) = find_block_device_for_mount(mount_path) {
+        let unmount_out = Command::new("udisksctl")
+            .args(["unmount", "-b", &dev])
+            .stdin(Stdio::null())
+            .output();
+        let unmounted = match unmount_out {
+            Ok(out) if out.status.success() => true,
+            _ => Command::new("umount")
+                .arg(mount_path)
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false),
+        };
+        if !unmounted {
+            return Err(format!("Could not eject '{}': drive may be in use.", name));
+        }
+
+        let powered_off = Command::new("udisksctl")
+            .args(["power-off", "-b", &dev])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if powered_off {
+            Ok(format!("Safely ejected {}", name))
+        } else {
+            Ok(format!("Unmounted {}", name))
+        }
+    } else {
+        let unmounted = Command::new("umount")
+            .arg(mount_path)
+            .stdin(Stdio::null())
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if unmounted {
+            Ok(format!("Unmounted {}", name))
+        } else {
+            Err(format!("Could not find active mount for '{}'.", name))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1023,5 +1347,111 @@ mod tests {
 
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&trash);
+    }
+
+    #[test]
+    fn creates_documents_with_collision_safe_names_and_script_mode() {
+        let dir = temp_dir("templates");
+        let t1 = create_document_from_template(&dir, DocumentTemplate::BlankText).expect("txt 1");
+        let t2 = create_document_from_template(&dir, DocumentTemplate::BlankText).expect("txt 2");
+        let t3 = create_document_from_template(&dir, DocumentTemplate::BlankText).expect("txt 3");
+        assert_eq!(t1, dir.join("New Document.txt"));
+        assert_eq!(t2, dir.join("New Document 2.txt"));
+        assert_eq!(t3, dir.join("New Document 3.txt"));
+
+        let md = create_document_from_template(&dir, DocumentTemplate::Markdown).expect("md");
+        assert_eq!(md, dir.join("New Note.md"));
+        assert!(fs::read_to_string(&md).expect("read md").starts_with("# New Note"));
+
+        let sh = create_document_from_template(&dir, DocumentTemplate::ShellScript).expect("sh");
+        assert_eq!(sh, dir.join("script.sh"));
+        let mode = fs::metadata(&sh).expect("sh meta").permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_proc_mounts_device_with_escaped_spaces() {
+        let sample = "\
+proc /proc proc rw,nosuid 0 0
+/dev/sda1 /run/media/ali/My\\040USB vfat rw,nosuid 0 0
+/dev/sdb2 /run/media/ali/Backup ext4 rw 0 0
+";
+        assert_eq!(
+            parse_proc_mounts_device(sample, Path::new("/run/media/ali/My USB")),
+            Some("/dev/sda1".to_string())
+        );
+        assert_eq!(
+            parse_proc_mounts_device(sample, Path::new("/run/media/ali/Backup/")),
+            Some("/dev/sdb2".to_string())
+        );
+        assert_eq!(
+            parse_proc_mounts_device(sample, Path::new("/run/media/ali/Missing")),
+            None
+        );
+    }
+
+    #[test]
+    fn recursive_search_matches_nested_skips_noise_caps_and_cancels() {
+        let root = temp_dir("rec-search");
+        let docs = root.join("docs/sub");
+        let git_dir = root.join(".git/objects");
+        let target_dir = root.join("target/debug");
+        fs::create_dir_all(&docs).expect("docs");
+        fs::create_dir_all(&git_dir).expect("git");
+        fs::create_dir_all(&target_dir).expect("target");
+
+        fs::write(root.join("report-root.txt"), b"1").expect("root file");
+        fs::write(docs.join("report-nested.md"), b"2").expect("nested file");
+        fs::write(docs.join(".hidden-report.txt"), b"3").expect("hidden file");
+        fs::write(git_dir.join("report-git.txt"), b"4").expect("git file");
+        fs::write(target_dir.join("report-target.txt"), b"5").expect("target file");
+
+        let gen = AtomicU64::new(7);
+        let hits = search_directory_recursive(&root, "REPORT", false, 500, &gen, 7);
+        let rels: Vec<(String, String)> = hits
+            .iter()
+            .map(|m| (m.name.clone(), m.rel_parent.clone()))
+            .collect();
+        assert!(rels.contains(&("report-root.txt".to_string(), ".".to_string())));
+        assert!(rels.contains(&("report-nested.md".to_string(), "docs/sub".to_string())));
+        assert!(!rels.iter().any(|(n, _)| n == ".hidden-report.txt"));
+        assert!(!rels.iter().any(|(n, _)| n == "report-git.txt"));
+        assert!(!rels.iter().any(|(n, _)| n == "report-target.txt"));
+
+        // Hidden included when requested
+        let with_hidden = search_directory_recursive(&root, "report", true, 500, &gen, 7);
+        assert!(with_hidden.iter().any(|m| m.name == ".hidden-report.txt"));
+        assert!(!with_hidden.iter().any(|m| m.name == "report-git.txt"));
+
+        // Cap enforcement
+        let capped = search_directory_recursive(&root, "report", true, 1, &gen, 7);
+        assert_eq!(capped.len(), 1);
+
+        // Cancellation guard
+        let cancelled = search_directory_recursive(&root, "report", true, 500, &gen, 6);
+        assert!(cancelled.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn encodes_and_decodes_drag_paths_and_file_uris() {
+        let paths = vec![
+            PathBuf::from("/home/user/My Docs/تقرير.pdf"),
+            PathBuf::from("/home/user/Pictures/cat photo.png"),
+        ];
+        let encoded = encode_drag_paths(&paths);
+        assert_eq!(decode_drag_paths(&encoded), paths);
+
+        let uris = "file:///home/user/My%20Docs/notes.txt\nfile:///tmp/a.md\n";
+        assert_eq!(
+            decode_drag_paths(uris),
+            vec![
+                PathBuf::from("/home/user/My Docs/notes.txt"),
+                PathBuf::from("/tmp/a.md"),
+            ]
+        );
     }
 }
