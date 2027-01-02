@@ -1,11 +1,14 @@
-//! Smart Tidy (`✦ Tidy`) with mandatory Dry-Run Preview and one-click Undo.
+//! Folder Organizer (`Organize`) with plain-English category checkboxes,
+//! optional file preview, and one-click Undo.
 
 use crate::fs_ops::{collision_safe_path, move_path};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Expander, Label, Orientation, PolicyType, ScrolledWindow,
+    Align, Box as GtkBox, Button, CheckButton, Expander, Label, Orientation, PolicyType,
+    ScrolledWindow,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,8 +93,26 @@ impl TidyPlan {
         self.moves.len()
     }
 
+    #[allow(dead_code)]
     pub fn folder_count(&self) -> usize {
         self.folder_counts.len()
+    }
+
+    /// Returns a new plan containing only moves belonging to `enabled` categories.
+    pub fn filtered_by_categories(&self, enabled: &HashSet<TidyCategory>) -> TidyPlan {
+        let mut moves = Vec::new();
+        let mut folder_counts: BTreeMap<TidyCategory, usize> = BTreeMap::new();
+        for mv in &self.moves {
+            if enabled.contains(&mv.category) {
+                *folder_counts.entry(mv.category).or_insert(0) += 1;
+                moves.push(mv.clone());
+            }
+        }
+        TidyPlan {
+            root_dir: self.root_dir.clone(),
+            moves,
+            folder_counts,
+        }
     }
 }
 
@@ -250,8 +271,50 @@ pub fn undo_tidy(manifest_path: &Path) -> Result<usize, String> {
     Ok(restored)
 }
 
-/// Builds the frosted Smart Tidy Dry-Run Preview dialog card.
-pub fn build_tidy_preview_card<FC, FA, FU>(
+fn populate_move_preview(list: &GtkBox, plan: &TidyPlan) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    if plan.moves.is_empty() {
+        let empty = Label::new(Some("No categories selected."));
+        empty.add_css_class("file-meta-label");
+        empty.set_halign(Align::Start);
+        empty.set_margin_start(4);
+        list.append(&empty);
+        return;
+    }
+    for mv in &plan.moves {
+        let row = GtkBox::new(Orientation::Horizontal, 8);
+        row.add_css_class("tidy-move-row");
+
+        let from_name = mv
+            .from
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        let from_lbl = Label::new(Some(from_name));
+        from_lbl.add_css_class("file-name-label");
+        from_lbl.set_hexpand(true);
+        from_lbl.set_halign(Align::Start);
+        from_lbl.set_xalign(0.0);
+        from_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+
+        let arrow = Label::new(Some("→"));
+        arrow.add_css_class("crumb-sep");
+
+        let dest_lbl = Label::new(Some(&format!("{}/", mv.category.folder_name())));
+        dest_lbl.add_css_class("pane-count-pill");
+
+        row.append(&from_lbl);
+        row.append(&arrow);
+        row.append(&dest_lbl);
+        list.append(&row);
+    }
+}
+
+/// Builds the simplified frosted Organize dialog card with category checkboxes
+/// and a collapsed-by-default file preview.
+pub fn build_organize_dialog_card<FC, FA, FU>(
     plan: &TidyPlan,
     can_undo: bool,
     on_close: FC,
@@ -267,16 +330,19 @@ where
     card.add_css_class("tidy-dialog-card");
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
-    card.set_size_request(520, -1);
+    card.set_size_request(490, -1);
 
     let on_close = Rc::new(on_close);
+    let enabled: Rc<RefCell<HashSet<TidyCategory>>> = Rc::new(RefCell::new(
+        plan.folder_counts.keys().copied().collect(),
+    ));
 
     // Header
     let hdr = GtkBox::new(Orientation::Horizontal, 8);
     let titles = GtkBox::new(Orientation::Vertical, 2);
     titles.set_hexpand(true);
 
-    let title = Label::new(Some("✦ Smart Tidy Preview"));
+    let title = Label::new(Some("Organize Folder"));
     title.add_css_class("section-title");
     title.set_halign(Align::Start);
     title.set_xalign(0.0);
@@ -287,14 +353,14 @@ where
         .and_then(|n| n.to_str())
         .unwrap_or("this folder");
     let sub = Label::new(Some(&format!(
-        "Organize loose files inside {} without touching subfolders or hidden files.",
+        "Sort loose files in {} into tidy folders. Subfolders and hidden files won't be touched.",
         folder_name
     )));
     sub.add_css_class("section-subtitle");
     sub.set_halign(Align::Start);
     sub.set_xalign(0.0);
     sub.set_wrap(true);
-    sub.set_max_width_chars(56);
+    sub.set_max_width_chars(52);
 
     titles.append(&title);
     titles.append(&sub);
@@ -310,94 +376,12 @@ where
     hdr.append(&close_x);
     card.append(&hdr);
 
-    if plan.moves.is_empty() {
-        let empty = Label::new(Some("Everything here is already tidy — no loose files to sort."));
-        empty.add_css_class("setting-subtitle");
-        empty.set_halign(Align::Start);
-        empty.set_margin_top(6);
-        empty.set_margin_bottom(6);
-        card.append(&empty);
-    } else {
-        // Summary pill + category breakdown chips
-        let summary = Label::new(Some(&format!(
-            "{} {} → {} {}",
-            plan.file_count(),
-            if plan.file_count() == 1 { "file" } else { "files" },
-            plan.folder_count(),
-            if plan.folder_count() == 1 {
-                "folder"
-            } else {
-                "folders"
-            }
-        )));
-        summary.add_css_class("tidy-stat-pill");
-        summary.set_halign(Align::Start);
-        card.append(&summary);
-
-        let chips = gtk4::FlowBox::new();
-        chips.set_selection_mode(gtk4::SelectionMode::None);
-        chips.set_row_spacing(6);
-        chips.set_column_spacing(6);
-        chips.set_max_children_per_line(4);
-        for (cat, count) in &plan.folder_counts {
-            let chip = Label::new(Some(&format!("{} ({})", cat.folder_name(), count)));
-            chip.add_css_class("pane-count-pill");
-            chips.insert(&chip, -1);
-        }
-        card.append(&chips);
-
-        // Expandable detailed moves preview
-        let expander = Expander::new(Some("Preview planned moves"));
-        expander.add_css_class("advanced-expander");
-        expander.set_expanded(plan.file_count() <= 10);
-
-        let scroll = ScrolledWindow::new();
-        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_overlay_scrolling(true);
-        scroll.set_max_content_height(220);
-        scroll.set_propagate_natural_height(true);
-
-        let list = GtkBox::new(Orientation::Vertical, 4);
-        list.set_margin_top(6);
-        list.set_margin_bottom(4);
-        for mv in &plan.moves {
-            let row = GtkBox::new(Orientation::Horizontal, 8);
-            row.add_css_class("tidy-move-row");
-
-            let from_name = mv
-                .from
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file");
-            let from_lbl = Label::new(Some(from_name));
-            from_lbl.add_css_class("file-name-label");
-            from_lbl.set_hexpand(true);
-            from_lbl.set_halign(Align::Start);
-            from_lbl.set_xalign(0.0);
-            from_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-
-            let arrow = Label::new(Some("→"));
-            arrow.add_css_class("crumb-sep");
-
-            let dest_lbl = Label::new(Some(&format!("{}/", mv.category.folder_name())));
-            dest_lbl.add_css_class("pane-count-pill");
-
-            row.append(&from_lbl);
-            row.append(&arrow);
-            row.append(&dest_lbl);
-            list.append(&row);
-        }
-        scroll.set_child(Some(&list));
-        expander.set_child(Some(&scroll));
-        card.append(&expander);
-    }
-
-    // Footer actions
+    // Footer buttons built early so checkboxes can update the Apply button live.
     let footer = GtkBox::new(Orientation::Horizontal, 8);
     footer.set_margin_top(4);
 
     if can_undo {
-        let undo_btn = Button::with_label("Undo Last Tidy");
+        let undo_btn = Button::with_label("Undo Last");
         undo_btn.add_css_class("action-btn");
         undo_btn.connect_clicked(move |_| on_undo());
         footer.append(&undo_btn);
@@ -415,11 +399,91 @@ where
     }
     footer.append(&cancel_btn);
 
-    if !plan.moves.is_empty() {
-        let apply_btn = Button::with_label("Apply Tidy");
+    if plan.moves.is_empty() {
+        let empty = Label::new(Some(
+            "Everything here is already organized — no loose files to sort.",
+        ));
+        empty.add_css_class("setting-subtitle");
+        empty.set_halign(Align::Start);
+        empty.set_margin_top(6);
+        empty.set_margin_bottom(6);
+        card.append(&empty);
+    } else {
+        let apply_btn = Button::with_label(&format!("Organize Now ({})", plan.file_count()));
         apply_btn.add_css_class("primary-btn");
-        let plan_c = plan.clone();
-        apply_btn.connect_clicked(move |_| on_apply(plan_c.clone()));
+
+        let list = GtkBox::new(Orientation::Vertical, 4);
+        list.set_margin_top(6);
+        list.set_margin_bottom(4);
+        populate_move_preview(&list, plan);
+
+        // Simple category checkboxes
+        let checks_box = GtkBox::new(Orientation::Vertical, 6);
+        for (cat, count) in &plan.folder_counts {
+            let row = GtkBox::new(Orientation::Horizontal, 8);
+            row.add_css_class("organize-check-row");
+
+            let cb = CheckButton::with_label(&format!(
+                "{} — {} {}",
+                cat.folder_name(),
+                count,
+                if *count == 1 { "file" } else { "files" }
+            ));
+            cb.set_active(true);
+            cb.set_hexpand(true);
+
+            let enabled_c = enabled.clone();
+            let plan_c = plan.clone();
+            let list_c = list.clone();
+            let apply_c = apply_btn.clone();
+            let cat_copy = *cat;
+            cb.connect_toggled(move |btn| {
+                {
+                    let mut set = enabled_c.borrow_mut();
+                    if btn.is_active() {
+                        set.insert(cat_copy);
+                    } else {
+                        set.remove(&cat_copy);
+                    }
+                }
+                let filtered = plan_c.filtered_by_categories(&enabled_c.borrow());
+                let n = filtered.file_count();
+                apply_c.set_sensitive(n > 0);
+                apply_c.set_label(&if n > 0 {
+                    format!("Organize Now ({})", n)
+                } else {
+                    "Organize Now".to_string()
+                });
+                populate_move_preview(&list_c, &filtered);
+            });
+
+            row.append(&cb);
+            checks_box.append(&row);
+        }
+        card.append(&checks_box);
+
+        // Collapsed-by-default preview expander
+        let expander = Expander::new(Some("Preview files"));
+        expander.add_css_class("advanced-expander");
+        expander.set_expanded(false);
+
+        let scroll = ScrolledWindow::new();
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(true);
+        scroll.set_max_content_height(200);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_child(Some(&list));
+        expander.set_child(Some(&scroll));
+        card.append(&expander);
+
+        let enabled_apply = enabled.clone();
+        let plan_apply = plan.clone();
+        apply_btn.connect_clicked(move |_| {
+            let filtered = plan_apply.filtered_by_categories(&enabled_apply.borrow());
+            if !filtered.moves.is_empty() {
+                on_apply(filtered);
+            }
+        });
         footer.append(&apply_btn);
     }
 
@@ -502,5 +566,40 @@ mod tests {
         assert!(!manifest_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_plan_by_checked_categories() {
+        let dir = PathBuf::from("/tmp/org-filter");
+        let mut folder_counts = BTreeMap::new();
+        folder_counts.insert(TidyCategory::Images, 1);
+        folder_counts.insert(TidyCategory::Code, 1);
+        let plan = TidyPlan {
+            root_dir: dir.clone(),
+            moves: vec![
+                TidyMove {
+                    from: dir.join("a.png"),
+                    to: dir.join("Images/a.png"),
+                    category: TidyCategory::Images,
+                },
+                TidyMove {
+                    from: dir.join("main.rs"),
+                    to: dir.join("Code/main.rs"),
+                    category: TidyCategory::Code,
+                },
+            ],
+            folder_counts,
+        };
+
+        let mut only_images = HashSet::new();
+        only_images.insert(TidyCategory::Images);
+        let filtered = plan.filtered_by_categories(&only_images);
+        assert_eq!(filtered.file_count(), 1);
+        assert_eq!(filtered.folder_count(), 1);
+        assert_eq!(filtered.moves[0].category, TidyCategory::Images);
+
+        let empty = plan.filtered_by_categories(&HashSet::new());
+        assert_eq!(empty.file_count(), 0);
+        assert_eq!(empty.folder_count(), 0);
     }
 }

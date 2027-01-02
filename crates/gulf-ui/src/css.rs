@@ -491,8 +491,13 @@ button.pill-btn:disabled {{
     color: #64748b;
 }}
 
-/* ── Window Close Button ────────────────────────────────────────────── */
+/* ── Window Controls ────────────────────────────────────────────────── */
 
+.window-controls {{
+    background-color: transparent;
+}}
+
+button.window-ctrl-btn,
 button.window-close-btn {{
     background-color: rgba(255, 255, 255, 0.56);
     background-image: none;
@@ -503,8 +508,22 @@ button.window-close-btn {{
     min-width: {BADGE_SIZE_PX}px;
     min-height: {BADGE_SIZE_PX}px;
     padding: 0;
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 700;
+    transition: all 160ms ease;
+}}
+
+button.window-close-btn {{
+    font-size: 16px;
+}}
+
+button.window-min-btn:hover,
+button.window-max-btn:hover {{
+    background-color: rgba(255, 255, 255, 0.86);
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent};
+    color: {text_primary};
 }}
 
 button.window-close-btn:hover {{
@@ -654,16 +673,49 @@ scrollbar slider:hover {{
     color: {toast_fg};
     border: 1px solid {toast_border};
     border-radius: {RADIUS_PILL_PX}px;
-    padding: 7px 16px;
+    padding: 7px 14px;
     font-size: 12.5px;
     font-weight: 600;
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+    transition: all 160ms ease;
+}}
+
+.floating-toast-label {{
+    color: {toast_fg};
+    font-size: 12.5px;
+    font-weight: 600;
+}}
+
+button.toast-action-btn {{
+    background-color: rgba(255, 255, 255, 0.18);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: {RADIUS_PILL_PX}px;
+    color: {toast_fg};
+    padding: 2px 10px;
+    min-height: 24px;
+    font-size: 12px;
+    font-weight: 700;
+    transition: all 160ms ease;
+}}
+
+button.toast-action-btn:hover {{
+    background-color: {accent};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent};
+    color: #ffffff;
 }}
 
 .floating-toast.toast-error {{
     background-color: rgba(153, 27, 27, 0.94);
     color: #fee2e2;
     border-color: rgba(254, 202, 202, 0.35);
+}}
+
+.floating-toast.toast-error .floating-toast-label {{
+    color: #fee2e2;
 }}
 
 /* ── Popups / Modals ────────────────────────────────────────────────── */
@@ -796,11 +848,20 @@ button.action-btn:hover, button.pill-btn:hover, dropdown > button:hover {{
     border-color: {accent_hex};
     color: {text_primary};
 }}
+button.window-ctrl-btn,
 button.window-close-btn {{
     background-color: {card_bg};
     background-image: none;
     box-shadow: none;
     border-color: {border};
+    color: {text_primary};
+}}
+button.window-min-btn:hover,
+button.window-max-btn:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent_hex};
     color: {text_primary};
 }}
 button.window-close-btn:hover {{
@@ -882,6 +943,23 @@ window.modal-window {{
     background-color: {toast_bg};
     color: {toast_fg};
     border-color: {toast_border};
+}}
+.floating-toast-label {{
+    color: {toast_fg};
+}}
+button.toast-action-btn {{
+    background-color: rgba(15, 23, 42, 0.12);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(15, 23, 42, 0.20);
+    color: {toast_fg};
+}}
+button.toast-action-btn:hover {{
+    background-color: {accent_hex};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent_hex};
+    color: #ffffff;
 }}
 scrollbar,
 scrollbar.overlay-indicator,

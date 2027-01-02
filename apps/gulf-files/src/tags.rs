@@ -259,12 +259,14 @@ impl AliasStore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedLocation {
     Path(PathBuf),
+    Recent,
     Trash,
     Tag(TagColor),
 }
 
 fn builtin_alias(name: &str, home: &Path) -> Option<ResolvedLocation> {
     match name {
+        "recent" => Some(ResolvedLocation::Recent),
         "home" => Some(ResolvedLocation::Path(home.to_path_buf())),
         "dl" | "downloads" => Some(ResolvedLocation::Path(home.join("Downloads"))),
         "docs" | "documents" => Some(ResolvedLocation::Path(home.join("Documents"))),
@@ -425,6 +427,10 @@ mod tests {
         assert_eq!(
             resolve_input("@desk", &home, &aliases),
             Some(ResolvedLocation::Path(home.join("Desktop")))
+        );
+        assert_eq!(
+            resolve_input("@recent", &home, &aliases),
+            Some(ResolvedLocation::Recent)
         );
         assert_eq!(
             resolve_input("@trash", &home, &aliases),

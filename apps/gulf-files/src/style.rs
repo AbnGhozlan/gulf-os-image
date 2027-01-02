@@ -1,7 +1,9 @@
 //! `gulf-files`-specific frosted-glass stylesheet layered over `gulf_ui::base_css()`.
 //!
-//! Enforces zero CSS `opacity:` rules and explicit `background-image: none; box-shadow: none;`
-//! on interactive controls so Adwaita gradients never bleed through in Midnight mode.
+//! Design invariants enforced here:
+//! - Crisp 100% solid text and icons — zero container alpha-masking rules.
+//! - Explicit `background-image: none; box-shadow: none;` on styled controls.
+//! - Smooth `160ms ease` transitions on interactive surfaces, pills, and cards.
 
 use gtk4::{gdk, CssProvider};
 use gulf_ui::tokens::{MIDNIGHT_CLEAR, MIDNIGHT_TINTED, TINTED_LIGHT};
@@ -21,10 +23,69 @@ window.files-window {
     border-radius: 14px 0 0 14px;
 }
 
-.files-toolbar {
+/* ── Unified Deepin-Inspired Header Bar ─────────────────────────────── */
+
+.files-header {
     background-color: rgba(255, 255, 255, 0.28);
     border-bottom: 1px solid rgba(15, 23, 42, 0.08);
     padding: 8px 12px;
+}
+
+.nav-capsule,
+.view-switcher {
+    background-color: rgba(255, 255, 255, 0.52);
+    border: 1px solid rgba(255, 255, 255, 0.58);
+    border-radius: 10px;
+    padding: 2px;
+}
+
+button.capsule-btn {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #0f172a;
+    padding: 3px 6px;
+    min-width: 26px;
+    min-height: 26px;
+    transition: all 160ms ease;
+}
+
+button.capsule-btn:hover {
+    background-color: rgba(255, 255, 255, 0.80);
+    background-image: none;
+    box-shadow: none;
+    color: #0f172a;
+}
+
+button.capsule-btn.active {
+    background-color: rgba(13, 148, 136, 0.16);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(13, 148, 136, 0.36);
+    color: #0f172a;
+}
+
+button.capsule-btn:disabled {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: #94a3b8;
+}
+
+.address-bar {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.62);
+    border-radius: 10px;
+    padding: 2px 6px 2px 8px;
+    min-height: 32px;
+    transition: all 160ms ease;
+}
+
+.address-bar:hover {
+    background-color: rgba(255, 255, 255, 0.72);
+    border-color: rgba(13, 148, 136, 0.30);
 }
 
 button.toolbar-btn {
@@ -34,15 +95,16 @@ button.toolbar-btn {
     border: 1px solid rgba(255, 255, 255, 0.58);
     border-radius: 10px;
     color: #0f172a;
-    padding: 4px 8px;
+    padding: 4px 10px;
     min-width: 30px;
     min-height: 30px;
     font-size: 12.5px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.toolbar-btn:hover {
-    background-color: rgba(255, 255, 255, 0.84);
+    background-color: rgba(255, 255, 255, 0.86);
     background-image: none;
     box-shadow: none;
     border-color: rgba(13, 148, 136, 0.45);
@@ -65,39 +127,40 @@ button.toolbar-btn:disabled {
     color: #94a3b8;
 }
 
-button.tidy-btn {
+button.inline-search-btn {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    color: #475569;
+    padding: 2px 5px;
+    min-width: 24px;
+    min-height: 24px;
+    transition: all 160ms ease;
+}
+
+button.inline-search-btn:hover,
+button.inline-search-btn.active {
     background-color: rgba(13, 148, 136, 0.14);
     background-image: none;
     box-shadow: none;
-    border: 1px solid rgba(13, 148, 136, 0.40);
-    border-radius: 999px;
-    color: #0f766e;
-    padding: 4px 12px;
-    min-height: 30px;
-    font-size: 12px;
-    font-weight: 700;
-}
-
-button.tidy-btn:hover {
-    background-color: #0d9488;
-    background-image: none;
-    box-shadow: none;
-    border-color: #0d9488;
-    color: #ffffff;
+    color: #0f172a;
 }
 
 entry.filter-entry,
 entry.path-entry {
-    background-color: rgba(255, 255, 255, 0.84);
+    background-color: rgba(255, 255, 255, 0.86);
     background-image: none;
     box-shadow: none;
     border: 1px solid rgba(15, 23, 42, 0.14);
-    border-radius: 10px;
+    border-radius: 8px;
     color: #0f172a;
-    padding: 4px 10px;
-    min-height: 30px;
+    padding: 2px 8px;
+    min-height: 26px;
     font-size: 12.5px;
     font-weight: 500;
+    transition: all 160ms ease;
 }
 
 entry.filter-entry:focus-within,
@@ -106,16 +169,59 @@ entry.path-entry:focus-within {
     border-color: #0d9488;
 }
 
+/* ── Animated Live Transfer Pill ────────────────────────────────────── */
+
+button.transfer-pill {
+    background-color: rgba(13, 148, 136, 0.14);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(13, 148, 136, 0.36);
+    border-radius: 999px;
+    color: #0f766e;
+    padding: 3px 10px;
+    min-height: 30px;
+    transition: all 160ms ease;
+}
+
+button.transfer-pill:hover {
+    background-color: rgba(13, 148, 136, 0.22);
+    background-image: none;
+    box-shadow: none;
+    border-color: #0d9488;
+}
+
+.transfer-pill-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #0f766e;
+}
+
+progressbar.transfer-pill-bar trough {
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: rgba(15, 23, 42, 0.12);
+    border: none;
+}
+
+progressbar.transfer-pill-bar progress {
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: #0d9488;
+    border: none;
+    transition: all 160ms ease;
+}
+
 /* ── Subtle Git Pill ────────────────────────────────────────────────── */
 
 .git-pill {
     background-color: rgba(13, 148, 136, 0.14);
     border: 1px solid rgba(13, 148, 136, 0.34);
     border-radius: 999px;
-    padding: 3px 10px;
+    padding: 2px 9px;
     color: #0f766e;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
+    transition: all 160ms ease;
 }
 
 .git-pill.git-pill-dirty {
@@ -160,6 +266,7 @@ button.tag-nav-btn {
     min-height: 30px;
     font-size: 12.5px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.tag-nav-btn:hover {
@@ -215,6 +322,7 @@ button.drive-btn {
     min-height: 26px;
     font-size: 11.5px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.drive-btn:hover {
@@ -231,6 +339,7 @@ button.drive-btn:hover {
     border: 1.5px solid transparent;
     border-radius: 12px;
     margin: 4px;
+    transition: all 160ms ease;
 }
 
 .pane-container.active-pane {
@@ -239,10 +348,10 @@ button.drive-btn:hover {
 }
 
 .pane-header {
-    background-color: rgba(255, 255, 255, 0.36);
+    background-color: rgba(255, 255, 255, 0.32);
     border-bottom: 1px solid rgba(15, 23, 42, 0.07);
     border-radius: 11px 11px 0 0;
-    padding: 6px 10px;
+    padding: 5px 10px;
 }
 
 .breadcrumb-bar {
@@ -254,16 +363,17 @@ button.crumb-btn {
     background-image: none;
     box-shadow: none;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 7px;
     color: #475569;
-    padding: 2px 7px;
-    min-height: 26px;
+    padding: 2px 6px;
+    min-height: 24px;
     font-size: 12.5px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.crumb-btn:hover {
-    background-color: rgba(255, 255, 255, 0.68);
+    background-color: rgba(255, 255, 255, 0.72);
     background-image: none;
     box-shadow: none;
     border-color: rgba(255, 255, 255, 0.55);
@@ -290,11 +400,56 @@ button.crumb-btn.crumb-current {
     padding: 2px 8px;
 }
 
+.recent-parent-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #475569;
+    background-color: rgba(15, 23, 42, 0.06);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    border-radius: 999px;
+    padding: 1px 7px;
+}
+
 paned > separator {
     background-color: rgba(15, 23, 42, 0.08);
     background-image: none;
     min-width: 1px;
     min-height: 1px;
+}
+
+/* ── Sticky List View Column Header Bar ─────────────────────────────── */
+
+.list-header-bar {
+    background-color: rgba(255, 255, 255, 0.24);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+    padding: 4px 24px 4px 24px;
+}
+
+button.list-col-hdr {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-radius: 6px;
+    color: #475569;
+    padding: 3px 4px;
+    min-height: 24px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    transition: all 160ms ease;
+}
+
+button.list-col-hdr:hover {
+    background-color: rgba(255, 255, 255, 0.56);
+    background-image: none;
+    box-shadow: none;
+    color: #0f172a;
+}
+
+.active-sort-col {
+    color: #0d9488;
+    font-weight: 700;
 }
 
 /* ── Grid & List File Items ─────────────────────────────────────────── */
@@ -304,16 +459,17 @@ button.file-grid-tile {
     background-image: none;
     box-shadow: none;
     border: 1.5px solid transparent;
-    border-radius: 13px;
-    padding: 10px 8px;
+    border-radius: 14px;
+    padding: 10px 8px 8px 8px;
     color: #0f172a;
+    transition: all 160ms ease;
 }
 
 button.file-grid-tile:hover {
-    background-color: rgba(255, 255, 255, 0.68);
+    background-color: rgba(255, 255, 255, 0.72);
     background-image: none;
-    box-shadow: none;
-    border-color: rgba(255, 255, 255, 0.65);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+    border-color: rgba(255, 255, 255, 0.75);
 }
 
 button.file-grid-tile.selected {
@@ -324,21 +480,22 @@ button.file-grid-tile.selected {
 }
 
 button.file-list-row {
-    background-color: rgba(255, 255, 255, 0.28);
+    background-color: rgba(255, 255, 255, 0.24);
     background-image: none;
     box-shadow: none;
     border: 1px solid transparent;
     border-radius: 10px;
-    padding: 6px 12px;
-    min-height: 38px;
+    padding: 5px 12px;
+    min-height: 36px;
     color: #0f172a;
+    transition: all 160ms ease;
 }
 
 button.file-list-row:hover {
-    background-color: rgba(255, 255, 255, 0.66);
+    background-color: rgba(255, 255, 255, 0.68);
     background-image: none;
     box-shadow: none;
-    border-color: rgba(255, 255, 255, 0.55);
+    border-color: rgba(255, 255, 255, 0.60);
 }
 
 button.file-list-row.selected {
@@ -360,7 +517,7 @@ button.file-list-row.selected {
 }
 
 .file-meta-label {
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 500;
     color: #475569;
 }
@@ -384,6 +541,7 @@ button.file-list-row.selected {
     border-top: 1px solid rgba(13, 148, 136, 0.30);
     border-radius: 0 0 14px 0;
     padding: 8px 14px;
+    transition: all 160ms ease;
 }
 
 .shelf-count-badge {
@@ -420,6 +578,7 @@ button.shelf-chip-remove {
     min-height: 18px;
     font-size: 12px;
     font-weight: 700;
+    transition: all 160ms ease;
 }
 
 button.shelf-chip-remove:hover {
@@ -440,6 +599,7 @@ button.shelf-action-btn {
     min-height: 28px;
     font-size: 12px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.shelf-action-btn:hover {
@@ -449,11 +609,12 @@ button.shelf-action-btn:hover {
     border-color: #0d9488;
 }
 
-/* ── Quick Look, Smart Tidy & Prompt Modals ─────────────────────────── */
+/* ── Quick Look, Organize, Properties & Confirm Modals ──────────────── */
 
 .modal-backdrop {
     background-color: rgba(15, 23, 42, 0.36);
     border-radius: 14px;
+    transition: all 160ms ease;
 }
 
 .quick-look-card,
@@ -464,6 +625,7 @@ button.shelf-action-btn:hover {
     border-radius: 18px;
     padding: 18px 20px;
     box-shadow: 0 18px 44px rgba(15, 23, 42, 0.28);
+    transition: all 160ms ease;
 }
 
 .quick-look-code,
@@ -496,14 +658,23 @@ button.shelf-action-btn:hover {
     padding: 3px 10px;
 }
 
-.tidy-move-row {
+.tidy-move-row,
+.organize-check-row {
     background-color: rgba(255, 255, 255, 0.60);
     border: 1px solid rgba(15, 23, 42, 0.08);
     border-radius: 9px;
     padding: 5px 10px;
+    transition: all 160ms ease;
 }
 
-/* ── Context Menu Popovers ──────────────────────────────────────────── */
+.props-grid {
+    background-color: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 12px;
+    padding: 12px 14px;
+}
+
+/* ── Context & Overflow Menu Popovers ───────────────────────────────── */
 
 popover.context-popover > contents {
     background-color: rgba(248, 250, 252, 0.96);
@@ -525,6 +696,7 @@ button.context-menu-btn {
     min-height: 28px;
     font-size: 12.5px;
     font-weight: 500;
+    transition: all 160ms ease;
 }
 
 button.context-menu-btn:hover {
@@ -552,6 +724,7 @@ button.tag-chip-toggle {
     min-height: 24px;
     font-size: 11px;
     font-weight: 600;
+    transition: all 160ms ease;
 }
 
 button.tag-chip-toggle:hover {
@@ -606,13 +779,68 @@ window.files-window {{
     background-color: {outer_bg};
     border-right-color: {border};
 }}
-.files-toolbar {{
+.files-header {{
     background-color: rgba(15, 23, 42, 0.28);
     border-bottom-color: {divider};
 }}
-.pane-header {{
-    background-color: rgba(15, 23, 42, 0.30);
+.nav-capsule, .view-switcher, .address-bar {{
+    background-color: {card_bg};
+    border-color: {border};
+}}
+.address-bar:hover {{
+    background-color: {hover_bg};
+    border-color: {accent_hex};
+}}
+button.capsule-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+}}
+button.capsule-btn:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+}}
+button.capsule-btn.active {{
+    background-color: {accent_soft};
+    background-image: none;
+    box-shadow: none;
+    border-color: {accent_border};
+    color: {text_primary};
+}}
+button.capsule-btn:disabled {{
+    background-color: transparent;
+    color: #64748b;
+}}
+button.inline-search-btn {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+}}
+button.inline-search-btn:hover, button.inline-search-btn.active {{
+    background-color: {accent_soft};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+}}
+.pane-header, .list-header-bar {{
+    background-color: rgba(15, 23, 42, 0.26);
     border-bottom-color: {divider};
+}}
+button.list-col-hdr {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+}}
+button.list-col-hdr:hover {{
+    background-color: {hover_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
 }}
 .pane-container.active-pane {{
     border-color: {accent_hex};
@@ -646,19 +874,15 @@ button.toolbar-btn:disabled {{
     border-color: rgba(255, 255, 255, 0.06);
     color: #64748b;
 }}
-button.tidy-btn {{
+button.transfer-pill {{
     background-color: {accent_soft};
     background-image: none;
     box-shadow: none;
     border-color: {accent_border};
     color: {text_primary};
 }}
-button.tidy-btn:hover {{
-    background-color: {accent_hex};
-    background-image: none;
-    box-shadow: none;
-    border-color: {accent_hex};
-    color: #ffffff;
+.transfer-pill-label {{
+    color: {text_primary};
 }}
 entry.filter-entry, entry.path-entry {{
     background-color: {entry_bg};
@@ -701,11 +925,12 @@ button.tag-nav-btn.active {{
     border-color: {accent_border};
     color: {text_primary};
 }}
-.tag-count-pill, .pane-count-pill {{
+.tag-count-pill, .pane-count-pill, .recent-parent-pill {{
     background-color: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.08);
     color: {text_secondary};
 }}
-.storage-card, .tidy-move-row {{
+.storage-card, .tidy-move-row, .organize-check-row, .props-grid {{
     background-color: {card_bg};
     border-color: {border};
 }}
@@ -822,7 +1047,7 @@ button.tag-chip-toggle.active {{
 .files-sidebar {{
     background-color: {outer_bg};
 }}
-.storage-card, .tidy-move-row {{
+.storage-card, .tidy-move-row, .organize-check-row, .props-grid {{
     background-color: {card_bg};
 }}
 .drop-shelf-bar {{
@@ -841,18 +1066,25 @@ button.tag-chip-toggle.active {{
 button.file-grid-tile.selected,
 button.file-list-row.selected,
 button.toolbar-btn.active,
-button.tag-chip-toggle.active {{
+button.tag-chip-toggle.active,
+button.transfer-pill:hover {{
     border-color: {accent_hex};
 }}
 button.file-grid-tile.selected,
 button.file-list-row.selected,
 button.toolbar-btn.active,
+button.capsule-btn.active,
 button.tag-nav-btn.active,
 button.context-menu-btn:hover,
-button.tag-chip-toggle.active {{
+button.tag-chip-toggle.active,
+button.transfer-pill {{
     background-color: {accent_soft};
 }}
-.shelf-count-badge {{
+.active-sort-col {{
+    color: {accent_hex};
+}}
+.shelf-count-badge,
+progressbar.transfer-pill-bar progress {{
     background-color: {accent_hex};
 }}
 .drop-shelf-bar {{
@@ -902,10 +1134,12 @@ mod tests {
     use gulf_ui::AccentPreset;
 
     #[test]
-    fn files_css_enforces_no_opacity_and_no_gradient_bleed() {
+    fn files_css_enforces_no_opacity_transitions_and_no_gradient_bleed() {
         assert!(!FILES_CSS.contains("opacity:"));
         assert!(FILES_CSS.contains("background-image: none;"));
         assert!(FILES_CSS.contains("box-shadow: none;"));
+        assert!(FILES_CSS.contains("transition: all 160ms ease;"));
+        assert!(!FILES_CSS.contains("tidy-btn"));
         assert!(FILES_CSS.contains("#2563eb"));
         assert!(FILES_CSS.contains("#e11d48"));
         assert!(FILES_CSS.contains("#0d9488"));

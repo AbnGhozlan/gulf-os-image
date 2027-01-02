@@ -150,7 +150,8 @@ RUN set -eux && \
     mkdir -p /var/lib/gulf-os/greeter-state && \
     chmod 1777 /var/lib/gulf-os/greeter-state && \
     chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/bin/gulf-launcher /usr/bin/gulf-files /usr/libexec/gulf-super-tap /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
-    chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd /usr/share/applications/gulf-files.desktop && \
+    chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd /usr/share/applications/gulf-files.desktop /usr/share/icons/hicolor/scalable/apps/gulf-files.svg && \
+    (if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true; fi) && \
     systemctl mask kmsconvt@.service && \
     (systemctl disable getty@tty1.service || true) && \
     systemctl enable NetworkManager.service spice-vdagentd.service greetd.service getty@tty2.service gulf-super-tap.service && \

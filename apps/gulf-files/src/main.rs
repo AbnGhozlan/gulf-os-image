@@ -1,42 +1,53 @@
 mod fs_ops;
 mod git_status;
+mod icons;
 mod pane;
 mod quick_look;
+mod recent;
 mod shelf;
 mod style;
 mod tags;
 mod tidy;
+mod transfers;
 
 use fs_ops::{
-    copy_items_to_dir, create_archive, create_folder, delete_from_trash, empty_trash, format_size,
-    list_mounted_drives, move_items_to_dir, move_to_trash, open_detached, open_in_terminal,
-    parse_cli_target, query_disk_usage, rename_entry, restore_from_trash, smart_extract, spawn_bg,
+    compute_dir_size_and_count, create_folder, delete_from_trash, empty_trash, ensure_dir_exists,
+    ensure_standard_user_dirs, ensure_trash_dirs_in, format_modified, format_permissions,
+    format_size, list_mounted_drives, move_to_trash, open_detached, open_in_terminal,
+    parse_cli_target, query_disk_usage, remove_path_permanent, rename_entry, restore_from_trash,
+    spawn_bg, trash_root,
 };
 use git_status::probe_git_status;
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gio, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, Editable, Entry,
-    EntryIconPosition, EventControllerKey, GestureClick, Label, Orientation, Overflow, Paned,
-    PolicyType, ProgressBar, PropagationPhase, ScrolledWindow, TextView,
+    EventControllerKey, GestureClick, Label, Orientation, Overflow, Paned, PolicyType, Popover,
+    ProgressBar, PropagationPhase, ScrolledWindow, TextView,
 };
 use gulf_ui::ToastController;
-use pane::{FilePane, PaneAction, PaneCallbacks, PaneLocation, ViewMode};
+use icons::{classify_icon, file_type_label, icon_image};
+use pane::{FilePane, PaneAction, PaneCallbacks, PaneLocation, SortColumn, ViewMode};
 use quick_look::build_quick_look_card;
+use recent::record_opened_file;
 use shelf::{DropShelf, ShelfCallbacks};
 use std::cell::{Cell, RefCell};
 use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tags::{home_dir, resolve_input, AliasStore, ResolvedLocation, TagColor, TagStore};
 use tidy::{
-    build_tidy_preview_card, default_manifest_path, execute_tidy, has_last_tidy_manifest,
+    build_organize_dialog_card, default_manifest_path, execute_tidy, has_last_tidy_manifest,
     plan_tidy, undo_tidy,
 };
+use transfers::{TransferManager, TransferStatus};
 
-const SIDEBAR_WIDTH_PX: i32 = 235;
+const SIDEBAR_WIDTH_PX: i32 = 228;
 const WINDOW_WIDTH_PX: i32 = 1040;
 const WINDOW_HEIGHT_PX: i32 = 660;
 
@@ -50,15 +61,16 @@ enum ClipboardOp {
 enum ModalKind {
     None,
     QuickLook,
-    Tidy,
+    Organize,
     Prompt,
+    Confirm,
+    Properties,
 }
 
 #[derive(Clone)]
 struct ModalHost {
     backdrop: GtkBox,
     active_kind: Rc<Cell<ModalKind>>,
-    quick_look_path: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl ModalHost {
@@ -74,7 +86,6 @@ impl ModalHost {
         let host = Self {
             backdrop,
             active_kind: Rc::new(Cell::new(ModalKind::None)),
-            quick_look_path: Rc::new(RefCell::new(None)),
         };
 
         let host_c = host.clone();
@@ -110,7 +121,7 @@ impl ModalHost {
         self.active_kind.get() != ModalKind::None
     }
 
-    fn show(&self, kind: ModalKind, card: &GtkBox, ql_path: Option<PathBuf>) {
+    fn show(&self, kind: ModalKind, card: &GtkBox) {
         while let Some(child) = self.backdrop.first_child() {
             self.backdrop.remove(&child);
         }
@@ -119,7 +130,6 @@ impl ModalHost {
         card.set_vexpand(true);
         self.backdrop.append(card);
         self.active_kind.set(kind);
-        *self.quick_look_path.borrow_mut() = ql_path;
         self.backdrop.set_visible(true);
     }
 
@@ -128,7 +138,6 @@ impl ModalHost {
             self.backdrop.remove(&child);
         }
         self.active_kind.set(ModalKind::None);
-        *self.quick_look_path.borrow_mut() = None;
         self.backdrop.set_visible(false);
     }
 }
@@ -212,6 +221,208 @@ where
     (card, entry)
 }
 
+fn build_confirm_delete_card<FC, FD>(paths: &[PathBuf], on_close: FC, on_confirm: FD) -> GtkBox
+where
+    FC: Fn() + 'static,
+    FD: Fn() + 'static,
+{
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.add_css_class("prompt-dialog-card");
+    card.set_size_request(420, -1);
+    let on_close = Rc::new(on_close);
+
+    let hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let title = Label::new(Some("Delete Permanently?"));
+    title.add_css_class("section-title");
+    title.set_halign(Align::Start);
+    title.set_hexpand(true);
+
+    let close_x = Button::with_label("×");
+    close_x.add_css_class("window-close-btn");
+    {
+        let cb = on_close.clone();
+        close_x.connect_clicked(move |_| cb());
+    }
+    hdr.append(&title);
+    hdr.append(&close_x);
+
+    let desc = if paths.len() == 1 {
+        let name = paths[0]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("this item");
+        format!(
+            "\"{}\" will be permanently removed and cannot be recovered from Trash.",
+            name
+        )
+    } else {
+        format!(
+            "{} selected items will be permanently removed and cannot be recovered from Trash.",
+            paths.len()
+        )
+    };
+    let sub = Label::new(Some(&desc));
+    sub.add_css_class("section-subtitle");
+    sub.set_halign(Align::Start);
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    sub.set_max_width_chars(46);
+
+    let footer = GtkBox::new(Orientation::Horizontal, 8);
+    footer.set_halign(Align::End);
+
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("action-btn");
+    {
+        let cb = on_close.clone();
+        cancel_btn.connect_clicked(move |_| cb());
+    }
+    let del_btn = Button::with_label("Delete Permanently");
+    del_btn.add_css_class("danger-btn");
+    del_btn.connect_clicked(move |_| on_confirm());
+
+    footer.append(&cancel_btn);
+    footer.append(&del_btn);
+
+    card.append(&hdr);
+    card.append(&sub);
+    card.append(&footer);
+    card
+}
+
+fn add_prop_row(grid: &GtkBox, label: &str, value: &str) -> Label {
+    let row = GtkBox::new(Orientation::Horizontal, 12);
+    let k = Label::new(Some(label));
+    k.add_css_class("field-label");
+    k.set_size_request(92, -1);
+    k.set_halign(Align::Start);
+    k.set_xalign(0.0);
+    k.set_valign(Align::Start);
+
+    let v = Label::new(Some(value));
+    v.add_css_class("file-name-label");
+    v.set_halign(Align::Start);
+    v.set_xalign(0.0);
+    v.set_hexpand(true);
+    v.set_wrap(true);
+    v.set_selectable(true);
+    v.set_max_width_chars(38);
+
+    row.append(&k);
+    row.append(&v);
+    grid.append(&row);
+    v
+}
+
+fn build_properties_card<FC>(path: &Path, tags: &[TagColor], on_close: FC) -> GtkBox
+where
+    FC: Fn() + 'static,
+{
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.add_css_class("prompt-dialog-card");
+    card.set_size_request(440, -1);
+    let on_close = Rc::new(on_close);
+
+    let meta = fs::symlink_metadata(path).ok();
+    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("/")
+        .to_string();
+    let kind_label = file_type_label(path, is_dir);
+    let location = path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "/".to_string());
+    let mod_text = format_modified(meta.as_ref().and_then(|m| m.modified().ok()));
+    let perm_text = meta
+        .as_ref()
+        .map(|m| format_permissions(m.permissions().mode()))
+        .unwrap_or_else(|| "—".to_string());
+
+    let hdr = GtkBox::new(Orientation::Horizontal, 12);
+    let ico = icon_image(classify_icon(path, is_dir), 48);
+    ico.set_valign(Align::Center);
+
+    let titles = GtkBox::new(Orientation::Vertical, 2);
+    titles.set_hexpand(true);
+    titles.set_valign(Align::Center);
+    let t_lbl = Label::new(Some(&name));
+    t_lbl.add_css_class("section-title");
+    t_lbl.set_halign(Align::Start);
+    t_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    t_lbl.set_max_width_chars(32);
+    let s_lbl = Label::new(Some(&kind_label));
+    s_lbl.add_css_class("section-subtitle");
+    s_lbl.set_halign(Align::Start);
+    titles.append(&t_lbl);
+    titles.append(&s_lbl);
+
+    let close_x = Button::with_label("×");
+    close_x.add_css_class("window-close-btn");
+    close_x.set_valign(Align::Start);
+    {
+        let cb = on_close.clone();
+        close_x.connect_clicked(move |_| cb());
+    }
+    hdr.append(&ico);
+    hdr.append(&titles);
+    hdr.append(&close_x);
+
+    let grid = GtkBox::new(Orientation::Vertical, 8);
+    grid.add_css_class("props-grid");
+    add_prop_row(&grid, "Type", &kind_label);
+    add_prop_row(&grid, "Location", &location);
+    let size_val = add_prop_row(
+        &grid,
+        "Size",
+        &if is_dir {
+            "Calculating…".to_string()
+        } else {
+            meta.as_ref()
+                .map(|m| format!("{} ({} bytes)", format_size(m.len()), m.len()))
+                .unwrap_or_else(|| "—".to_string())
+        },
+    );
+    add_prop_row(&grid, "Modified", &mod_text);
+    add_prop_row(&grid, "Permissions", &perm_text);
+    if !tags.is_empty() {
+        let names: Vec<&str> = tags.iter().map(|t| t.label()).collect();
+        add_prop_row(&grid, "Tags", &names.join(", "));
+    }
+
+    if is_dir {
+        let dir_bg = path.to_path_buf();
+        spawn_bg(
+            move || compute_dir_size_and_count(&dir_bg),
+            move |(bytes, count)| {
+                size_val.set_text(&format!(
+                    "{} ({} {})",
+                    format_size(bytes),
+                    count,
+                    if count == 1 { "item" } else { "items" }
+                ));
+            },
+        );
+    }
+
+    let footer = GtkBox::new(Orientation::Horizontal, 8);
+    footer.set_halign(Align::End);
+    let done_btn = Button::with_label("Close");
+    done_btn.add_css_class("primary-btn");
+    {
+        let cb = on_close.clone();
+        done_btn.connect_clicked(move |_| cb());
+    }
+    footer.append(&done_btn);
+
+    card.append(&hdr);
+    card.append(&grid);
+    card.append(&footer);
+    card
+}
+
 fn is_text_input_focused(win: &ApplicationWindow) -> bool {
     let Some(focus) = gtk4::prelude::GtkWindowExt::focus(win) else {
         return false;
@@ -221,6 +432,97 @@ fn is_text_input_focused(win: &ApplicationWindow) -> bool {
         || focus.is::<Editable>()
         || focus.ancestor(Entry::static_type()).is_some()
         || focus.ancestor(TextView::static_type()).is_some()
+}
+
+fn rebuild_header_breadcrumbs(
+    bar: &GtkBox,
+    loc: &PaneLocation,
+    on_jump: &Rc<dyn Fn(PaneLocation)>,
+) {
+    while let Some(child) = bar.first_child() {
+        bar.remove(&child);
+    }
+
+    match loc {
+        PaneLocation::Recent => {
+            let lbl = Label::new(Some("Recent"));
+            lbl.add_css_class("crumb-btn");
+            lbl.add_css_class("crumb-current");
+            bar.append(&lbl);
+        }
+        PaneLocation::Trash => {
+            let lbl = Label::new(Some("Trash"));
+            lbl.add_css_class("crumb-btn");
+            lbl.add_css_class("crumb-current");
+            bar.append(&lbl);
+        }
+        PaneLocation::Tag(tag) => {
+            let wrap = GtkBox::new(Orientation::Horizontal, 6);
+            let dot = GtkBox::new(Orientation::Horizontal, 0);
+            dot.add_css_class("tag-dot");
+            dot.add_css_class(tag.dot_class());
+            dot.set_valign(Align::Center);
+            let lbl = Label::new(Some(&format!("Tag: {}", tag.label())));
+            lbl.add_css_class("file-name-label");
+            wrap.append(&dot);
+            wrap.append(&lbl);
+            bar.append(&wrap);
+        }
+        PaneLocation::Directory(dir) => {
+            let home = home_dir();
+            let mut segments: Vec<(String, PathBuf)> = Vec::new();
+            if let Ok(rel) = dir.strip_prefix(&home) {
+                segments.push(("Home".to_string(), home.clone()));
+                let mut cur = home.clone();
+                for comp in rel.components() {
+                    cur.push(comp.as_os_str());
+                    segments.push((comp.as_os_str().to_string_lossy().to_string(), cur.clone()));
+                }
+            } else {
+                segments.push(("/".to_string(), PathBuf::from("/")));
+                let mut cur = PathBuf::from("/");
+                for comp in dir.components() {
+                    let s = comp.as_os_str().to_string_lossy();
+                    if s == "/" {
+                        continue;
+                    }
+                    cur.push(comp.as_os_str());
+                    segments.push((s.to_string(), cur.clone()));
+                }
+            }
+
+            let start_idx = segments.len().saturating_sub(4);
+            if start_idx > 0 {
+                let dots = Label::new(Some("…"));
+                dots.add_css_class("crumb-sep");
+                bar.append(&dots);
+                let sep = Label::new(Some("›"));
+                sep.add_css_class("crumb-sep");
+                bar.append(&sep);
+            }
+
+            for (idx, (label, path)) in segments.iter().enumerate().skip(start_idx) {
+                let is_last = idx + 1 == segments.len();
+                let btn = Button::with_label(label);
+                btn.add_css_class("crumb-btn");
+                btn.set_focusable(false);
+                if is_last {
+                    btn.add_css_class("crumb-current");
+                }
+                let jump = on_jump.clone();
+                let target = path.clone();
+                btn.connect_clicked(move |_| {
+                    jump(PaneLocation::Directory(target.clone()));
+                });
+                bar.append(&btn);
+                if !is_last {
+                    let sep = Label::new(Some("›"));
+                    sep.add_css_class("crumb-sep");
+                    bar.append(&sep);
+                }
+            }
+        }
+    }
 }
 
 fn parse_cli_args() -> Result<Option<PathBuf>, ExitCode> {
@@ -250,6 +552,9 @@ fn parse_cli_args() -> Result<Option<PathBuf>, ExitCode> {
 }
 
 fn build_ui(app: &Application, initial_dir: PathBuf) {
+    // Guarantee standard XDG folders and Trash directories exist before UI initializes.
+    ensure_standard_user_dirs();
+
     let appearance = gulf_ui::load_appearance();
     style::load_css();
     style::apply_appearance(&appearance);
@@ -265,10 +570,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         .default_width(WINDOW_WIDTH_PX)
         .default_height(WINDOW_HEIGHT_PX)
         .build();
-    win.set_size_request(820, 520);
+    win.set_size_request(640, 440);
     win.add_css_class("gulf-window");
     win.add_css_class("files-window");
-    win.set_icon_name(Some("system-file-manager"));
+    win.set_icon_name(Some("gulf-files"));
 
     {
         let watch_c = watch_id.clone();
@@ -290,14 +595,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     let alias_store = Rc::new(RefCell::new(AliasStore::load()));
     let clipboard: Rc<RefCell<Option<ClipboardOp>>> = Rc::new(RefCell::new(None));
     let dual_pane_enabled = Rc::new(Cell::new(false));
-    let active_pane_idx = Rc::new(Cell::new(0usize)); // 0 = left, 1 = right
+    let active_pane_idx = Rc::new(Cell::new(0usize));
+    let path_edit_active = Rc::new(Cell::new(false));
     let git_gen = Arc::new(AtomicU64::new(0));
     let modal = ModalHost::new();
+    let transfers = TransferManager::new();
 
     let toast = ToastController::new(&root);
     toast.add_overlay(modal.widget());
 
-    // ── Left Sidebar (235px wide, Gulf Settings visual identity) ─────────────
+    // ── Left Sidebar ─────────────────────────────────────────────────────────
     let sidebar = GtkBox::new(Orientation::Vertical, 6);
     sidebar.add_css_class("files-sidebar");
     sidebar.set_size_request(SIDEBAR_WIDTH_PX, -1);
@@ -334,6 +641,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
 
     let home = home_dir();
     let places: Vec<(&str, &str, &str, PaneLocation)> = vec![
+        ("Recent", "document-open-recent-symbolic", "gold", PaneLocation::Recent),
         ("Home", "user-home-symbolic", "teal", PaneLocation::Directory(home.clone())),
         ("Desktop", "user-desktop-symbolic", "indigo", PaneLocation::Directory(home.join("Desktop"))),
         ("Documents", "folder-documents-symbolic", "blue", PaneLocation::Directory(home.join("Documents"))),
@@ -347,7 +655,6 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     let place_buttons: Rc<RefCell<Vec<(PaneLocation, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     let tag_buttons: Rc<RefCell<Vec<(TagColor, Button, Label)>>> = Rc::new(RefCell::new(Vec::new()));
 
-    // Tags section
     let tags_hdr = Label::new(Some("TAGS"));
     tags_hdr.add_css_class("nav-section-header");
     tags_hdr.set_halign(Align::Start);
@@ -383,95 +690,125 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     drives_box.set_visible(false);
     storage_card.append(&drives_box);
 
-    // ── Right Main Area: Toolbar + Paned Content + Drop Shelf ────────────────
+    // ── Right Main Area: Single Unified Header Bar + Content + Drop Shelf ───
     let main_col = GtkBox::new(Orientation::Vertical, 0);
     main_col.add_css_class("content-pane");
     main_col.set_hexpand(true);
     main_col.set_vexpand(true);
 
-    let toolbar = GtkBox::new(Orientation::Horizontal, 6);
-    toolbar.add_css_class("files-toolbar");
-    toolbar.set_valign(Align::Center);
+    let header_bar = GtkBox::new(Orientation::Horizontal, 8);
+    header_bar.add_css_class("files-header");
+    header_bar.set_valign(Align::Center);
+
+    // Left: Segmented Navigation Capsule (<, >, ^)
+    let nav_capsule = GtkBox::new(Orientation::Horizontal, 1);
+    nav_capsule.add_css_class("nav-capsule");
+    nav_capsule.set_valign(Align::Center);
 
     let back_btn = Button::from_icon_name("go-previous-symbolic");
-    back_btn.add_css_class("toolbar-btn");
-    back_btn.set_tooltip_text(Some("Back (Alt+Left)"));
+    back_btn.add_css_class("capsule-btn");
+    back_btn.set_focusable(false);
+    back_btn.set_tooltip_text(Some("Back (Alt+Left / Backspace)"));
 
     let fwd_btn = Button::from_icon_name("go-next-symbolic");
-    fwd_btn.add_css_class("toolbar-btn");
+    fwd_btn.add_css_class("capsule-btn");
+    fwd_btn.set_focusable(false);
     fwd_btn.set_tooltip_text(Some("Forward (Alt+Right)"));
 
     let up_btn = Button::from_icon_name("go-up-symbolic");
-    up_btn.add_css_class("toolbar-btn");
+    up_btn.add_css_class("capsule-btn");
+    up_btn.set_focusable(false);
     up_btn.set_tooltip_text(Some("Up (Alt+Up)"));
+
+    nav_capsule.append(&back_btn);
+    nav_capsule.append(&fwd_btn);
+    nav_capsule.append(&up_btn);
+
+    // Center (Expanding): Frosted Address & Breadcrumb Bar + Git Pill + Item Count + Inline Search
+    let address_bar = GtkBox::new(Orientation::Horizontal, 6);
+    address_bar.add_css_class("address-bar");
+    address_bar.set_hexpand(true);
+    address_bar.set_valign(Align::Center);
+
+    let header_breadcrumbs = GtkBox::new(Orientation::Horizontal, 2);
+    header_breadcrumbs.add_css_class("breadcrumb-bar");
+    header_breadcrumbs.set_hexpand(true);
+    header_breadcrumbs.set_halign(Align::Start);
+    header_breadcrumbs.set_valign(Align::Center);
+
+    let header_path_entry = Entry::new();
+    header_path_entry.add_css_class("path-entry");
+    header_path_entry.set_hexpand(true);
+    header_path_entry.set_placeholder_text(Some("Enter path or @alias (e.g. @recent, @dl, @trash)"));
+    header_path_entry.set_visible(false);
 
     let git_pill = Label::new(None);
     git_pill.add_css_class("git-pill");
     git_pill.set_valign(Align::Center);
     git_pill.set_visible(false);
 
-    let tb_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    tb_spacer.set_hexpand(true);
+    let header_count_pill = Label::new(Some("0 items"));
+    header_count_pill.add_css_class("pane-count-pill");
+    header_count_pill.set_valign(Align::Center);
 
     let filter_entry = Entry::new();
     filter_entry.add_css_class("filter-entry");
-    filter_entry.set_placeholder_text(Some("Filter…"));
-    filter_entry.set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
-    filter_entry.set_size_request(155, -1);
+    filter_entry.set_placeholder_text(Some("Search…"));
+    filter_entry.set_size_request(135, -1);
     filter_entry.set_visible(false);
 
     let filter_toggle = Button::from_icon_name("system-search-symbolic");
-    filter_toggle.add_css_class("toolbar-btn");
-    filter_toggle.set_tooltip_text(Some("Filter (Ctrl+F)"));
+    filter_toggle.add_css_class("inline-search-btn");
+    filter_toggle.set_focusable(false);
+    filter_toggle.set_tooltip_text(Some("Search folder (Ctrl+F)"));
 
-    let undo_tidy_btn = Button::with_label("↶ Undo");
-    undo_tidy_btn.add_css_class("toolbar-btn");
-    undo_tidy_btn.set_tooltip_text(Some("Undo last Smart Tidy"));
-    undo_tidy_btn.set_visible(has_last_tidy_manifest());
+    address_bar.append(&header_breadcrumbs);
+    address_bar.append(&header_path_entry);
+    address_bar.append(&git_pill);
+    address_bar.append(&header_count_pill);
+    address_bar.append(&filter_entry);
+    address_bar.append(&filter_toggle);
 
-    let tidy_btn = Button::with_label("✦ Tidy");
-    tidy_btn.add_css_class("tidy-btn");
-    tidy_btn.set_tooltip_text(Some("Smart Tidy loose files (dry-run preview)"));
+    // Right Action Cluster: Live Transfer Pill, Neutral Organize, View Switcher, Overflow (⋯), Window Controls
+    let organize_btn = Button::with_label("Organize");
+    organize_btn.add_css_class("toolbar-btn");
+    organize_btn.set_focusable(false);
+    organize_btn.set_tooltip_text(Some("Organize loose files into tidy folders"));
 
-    let dual_btn = Button::from_icon_name("view-dual-symbolic");
-    dual_btn.add_css_class("toolbar-btn");
-    dual_btn.set_tooltip_text(Some("Toggle Dual-Pane (F3)"));
+    let view_switcher = GtkBox::new(Orientation::Horizontal, 1);
+    view_switcher.add_css_class("view-switcher");
+    view_switcher.set_valign(Align::Center);
 
-    let view_btn = Button::from_icon_name("view-list-symbolic");
-    view_btn.add_css_class("toolbar-btn");
-    view_btn.set_tooltip_text(Some("Switch Grid / List View"));
+    let grid_view_btn = Button::from_icon_name("view-grid-symbolic");
+    grid_view_btn.add_css_class("capsule-btn");
+    grid_view_btn.set_focusable(false);
+    grid_view_btn.set_tooltip_text(Some("Grid View"));
 
-    let new_folder_btn = Button::from_icon_name("folder-new-symbolic");
-    new_folder_btn.add_css_class("toolbar-btn");
-    new_folder_btn.set_tooltip_text(Some("New Folder (Ctrl+Shift+N)"));
+    let list_view_btn = Button::from_icon_name("view-list-symbolic");
+    list_view_btn.add_css_class("capsule-btn");
+    list_view_btn.set_focusable(false);
+    list_view_btn.set_tooltip_text(Some("List View"));
 
-    let hidden_btn = Button::from_icon_name("view-conceal-symbolic");
-    hidden_btn.add_css_class("toolbar-btn");
-    hidden_btn.set_tooltip_text(Some("Toggle Hidden Files (Ctrl+H)"));
+    view_switcher.append(&grid_view_btn);
+    view_switcher.append(&list_view_btn);
 
-    let close_btn = gulf_ui::close_button();
-    close_btn.set_margin_top(0);
-    close_btn.set_margin_end(0);
-    close_btn.set_valign(Align::Center);
-    {
+    let overflow_btn = Button::from_icon_name("view-more-symbolic");
+    overflow_btn.add_css_class("toolbar-btn");
+    overflow_btn.set_focusable(false);
+    overflow_btn.set_tooltip_text(Some("More options"));
+
+    let win_ctrl_box = {
         let win_c = win.clone();
-        close_btn.connect_clicked(move |_| win_c.close());
-    }
+        gulf_ui::window_controls(move || win_c.close())
+    };
 
-    toolbar.append(&back_btn);
-    toolbar.append(&fwd_btn);
-    toolbar.append(&up_btn);
-    toolbar.append(&git_pill);
-    toolbar.append(&tb_spacer);
-    toolbar.append(&filter_entry);
-    toolbar.append(&filter_toggle);
-    toolbar.append(&undo_tidy_btn);
-    toolbar.append(&tidy_btn);
-    toolbar.append(&dual_btn);
-    toolbar.append(&view_btn);
-    toolbar.append(&new_folder_btn);
-    toolbar.append(&hidden_btn);
-    toolbar.append(&close_btn);
+    header_bar.append(&nav_capsule);
+    header_bar.append(&address_bar);
+    header_bar.append(transfers.pill_widget());
+    header_bar.append(&organize_btn);
+    header_bar.append(&view_switcher);
+    header_bar.append(&overflow_btn);
+    header_bar.append(&win_ctrl_box);
 
     // Dual-pane container (`gtk4::Paned`)
     let paned = Paned::new(Orientation::Horizontal);
@@ -480,10 +817,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     paned.set_shrink_start_child(false);
     paned.set_shrink_end_child(false);
 
-    // Shared mutable holders for callbacks
     let left_slot: Rc<RefCell<Option<FilePane>>> = Rc::new(RefCell::new(None));
     let right_slot: Rc<RefCell<Option<FilePane>>> = Rc::new(RefCell::new(None));
     let shelf_slot: Rc<RefCell<Option<DropShelf>>> = Rc::new(RefCell::new(None));
+    let overflow_pop_slot: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
 
     let active_pane = {
         let l = left_slot.clone();
@@ -511,6 +848,44 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
         })
     };
+
+    let set_address_edit_mode = {
+        let edit_flag = path_edit_active.clone();
+        let crumbs = header_breadcrumbs.clone();
+        let entry = header_path_entry.clone();
+        let ap = active_pane.clone();
+        Rc::new(move |edit: bool| {
+            edit_flag.set(edit);
+            crumbs.set_visible(!edit);
+            entry.set_visible(edit);
+            if edit {
+                entry.set_text(&ap().location().display_input());
+                entry.grab_focus();
+                entry.select_region(0, -1);
+            }
+        })
+    };
+
+    // Click empty area of address bar to enter edit mode (Ctrl+L equivalent)
+    {
+        let enter_edit = set_address_edit_mode.clone();
+        let addr_click = GestureClick::new();
+        addr_click.set_button(1);
+        addr_click.connect_pressed(move |gesture, _, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            if let Some(picked) = widget.pick(x, y, gtk4::PickFlags::DEFAULT) {
+                if picked.ancestor(Button::static_type()).is_some()
+                    || picked.ancestor(Entry::static_type()).is_some()
+                {
+                    return;
+                }
+            }
+            enter_edit(true);
+        });
+        address_bar.add_controller(addr_click);
+    }
 
     let refresh_tag_counts = {
         let store_c = tag_store.clone();
@@ -540,18 +915,19 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         })
     };
 
-    let sync_toolbar = {
+    let sync_header = {
         let active_p = active_pane.clone();
         let back_c = back_btn.clone();
         let fwd_c = fwd_btn.clone();
         let up_c = up_btn.clone();
-        let view_c = view_btn.clone();
-        let hidden_c = hidden_btn.clone();
-        let tidy_c = tidy_btn.clone();
-        let undo_c = undo_tidy_btn.clone();
+        let grid_c = grid_view_btn.clone();
+        let list_c = list_view_btn.clone();
+        let org_c = organize_btn.clone();
         let place_btns = place_buttons.clone();
         let tag_btns = tag_buttons.clone();
         let git_lbl = git_pill.clone();
+        let count_lbl = header_count_pill.clone();
+        let crumbs = header_breadcrumbs.clone();
         let git_gen_c = git_gen.clone();
         let l = left_slot.clone();
         let r = right_slot.clone();
@@ -564,19 +940,29 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             back_c.set_sensitive(pane.can_go_back());
             fwd_c.set_sensitive(pane.can_go_forward());
             up_c.set_sensitive(pane.can_go_up());
-            tidy_c.set_sensitive(loc.as_dir().is_some());
-            undo_c.set_visible(has_last_tidy_manifest());
+            org_c.set_sensitive(loc.as_dir().is_some());
+
+            let n = pane.entry_count();
+            count_lbl.set_text(&if n == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{} items", n)
+            });
+
+            let jump_cb: Rc<dyn Fn(PaneLocation)> = {
+                let ap = active_p.clone();
+                Rc::new(move |target| ap().navigate_to(target))
+            };
+            rebuild_header_breadcrumbs(&crumbs, &loc, &jump_cb);
 
             let is_list = pane.view_mode() == ViewMode::List;
-            view_c.set_icon_name(if is_list {
-                "view-grid-symbolic"
-            } else {
-                "view-list-symbolic"
-            });
-            gulf_ui::set_css_flag(&hidden_c, "active", pane.show_hidden());
+            gulf_ui::set_css_flag(&grid_c, "active", !is_list);
+            gulf_ui::set_css_flag(&list_c, "active", is_list);
 
             if let (Some(lp), Some(rp)) = (l.borrow().as_ref(), r.borrow().as_ref()) {
                 let d = dual_c.get();
+                lp.set_show_header(d);
+                rp.set_show_header(d);
                 lp.set_active_highlight(d && idx_c.get() == 0);
                 rp.set_active_highlight(d && idx_c.get() == 1);
             }
@@ -588,7 +974,6 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 gulf_ui::set_css_flag(btn, "active", loc == PaneLocation::Tag(*tag));
             }
 
-            // Async generation-guarded Git Pill probe
             let gen = git_gen_c.fetch_add(1, Ordering::AcqRel) + 1;
             if let Some(dir) = loc.as_dir().map(Path::to_path_buf) {
                 let lbl = git_lbl.clone();
@@ -618,15 +1003,21 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let modal_c = modal.clone();
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
+        let xfer_c = transfers.clone();
         Rc::new(move |path: PathBuf| {
+            if path.is_file() {
+                record_opened_file(&path);
+            }
             let m_close = modal_c.clone();
             let t_open = toast_c.clone();
             let t_ext = toast_c.clone();
             let r_ext = refresh_c.clone();
+            let x_ext = xfer_c.clone();
             let card = build_quick_look_card(
                 &path,
                 move || m_close.close(),
                 move |p| {
+                    record_opened_file(&p);
                     if let Err(err) = open_detached(&p) {
                         t_open.show_error(&err);
                     }
@@ -634,30 +1025,26 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 move |p| {
                     let t_done = t_ext.clone();
                     let r_done = r_ext.clone();
-                    spawn_bg(
-                        move || smart_extract(&p),
-                        move |res| match res {
-                            Ok(dest) => {
-                                r_done();
-                                let name = dest
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("folder");
-                                t_done.show(&format!("Extracted to {}", name));
+                    x_ext.start_extract(p, move |snap| {
+                        r_done();
+                        if snap.status == TransferStatus::Done {
+                            if let Some(msg) = snap.result_message {
+                                t_done.show(&msg);
                             }
-                            Err(err) => t_done.show_error(&err),
-                        },
-                    );
+                        } else if let Some(err) = snap.error {
+                            t_done.show_error(&err);
+                        }
+                    });
                 },
             );
-            modal_c.show(ModalKind::QuickLook, &card, Some(path));
+            modal_c.show(ModalKind::QuickLook, &card);
         })
     };
 
-    let run_undo_tidy: Rc<dyn Fn()> = {
+    let run_undo_organize: Rc<dyn Fn()> = {
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
-        let sync_c = sync_toolbar.clone();
+        let sync_c = sync_header.clone();
         let modal_c = modal.clone();
         Rc::new(move || {
             modal_c.close();
@@ -670,7 +1057,11 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     Ok(n) => {
                         r_done();
                         s_done();
-                        t_done.show(&format!("Restored {} {}", n, if n == 1 { "file" } else { "files" }));
+                        t_done.show(&format!(
+                            "Restored {} {}",
+                            n,
+                            if n == 1 { "file" } else { "files" }
+                        ));
                     }
                     Err(err) => t_done.show_error(&err),
                 },
@@ -678,16 +1069,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         })
     };
 
-    let open_tidy_dialog: Rc<dyn Fn()> = {
+    let open_organize_dialog: Rc<dyn Fn()> = {
         let active_p = active_pane.clone();
         let modal_c = modal.clone();
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
-        let sync_c = sync_toolbar.clone();
-        let undo_c = run_undo_tidy.clone();
+        let sync_c = sync_header.clone();
+        let undo_c = run_undo_organize.clone();
         Rc::new(move || {
             let Some(dir) = active_p().current_dir() else {
-                toast_c.show_error("Open a folder to run Smart Tidy.");
+                toast_c.show_error("Open a folder to organize files.");
                 return;
             };
             let plan = match plan_tidy(&dir) {
@@ -703,7 +1094,8 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let r_apply = refresh_c.clone();
             let s_apply = sync_c.clone();
             let u_cb = undo_c.clone();
-            let card = build_tidy_preview_card(
+            let u_toast = undo_c.clone();
+            let card = build_organize_dialog_card(
                 &plan,
                 has_last_tidy_manifest(),
                 move || m_close.close(),
@@ -712,21 +1104,25 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     let t_done = t_apply.clone();
                     let r_done = r_apply.clone();
                     let s_done = s_apply.clone();
+                    let u_done = u_toast.clone();
                     spawn_bg(
                         move || execute_tidy(&planned, &default_manifest_path()),
                         move |res| match res {
                             Ok(manifest) => {
                                 r_done();
                                 s_done();
-                                t_done.show(&format!(
-                                    "Tidied {} {} — use ↶ Undo to revert",
-                                    manifest.moves.len(),
-                                    if manifest.moves.len() == 1 {
-                                        "file"
-                                    } else {
-                                        "files"
-                                    }
-                                ));
+                                let n = manifest.moves.len();
+                                let u_click = u_done.clone();
+                                t_done.show_with_action(
+                                    &format!(
+                                        "Organized {} {}",
+                                        n,
+                                        if n == 1 { "file" } else { "files" }
+                                    ),
+                                    "Undo",
+                                    Duration::from_secs(6),
+                                    move || u_click(),
+                                );
                             }
                             Err(err) => t_done.show_error(&err),
                         },
@@ -734,7 +1130,68 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 },
                 move || u_cb(),
             );
-            modal_c.show(ModalKind::Tidy, &card, None);
+            modal_c.show(ModalKind::Organize, &card);
+        })
+    };
+
+    let open_permanent_delete_modal: Rc<dyn Fn(Vec<PathBuf>)> = {
+        let modal_c = modal.clone();
+        let toast_c = toast.clone();
+        let refresh_c = refresh_both_panes.clone();
+        Rc::new(move |paths: Vec<PathBuf>| {
+            if paths.is_empty() {
+                return;
+            }
+            let m_close = modal_c.clone();
+            let m_del = modal_c.clone();
+            let t_del = toast_c.clone();
+            let r_del = refresh_c.clone();
+            let p_del = paths.clone();
+            let card = build_confirm_delete_card(
+                &paths,
+                move || m_close.close(),
+                move || {
+                    m_del.close();
+                    let targets = p_del.clone();
+                    let t_done = t_del.clone();
+                    let r_done = r_del.clone();
+                    spawn_bg(
+                        move || -> Result<usize, String> {
+                            let mut count = 0usize;
+                            for p in targets {
+                                if p.exists() {
+                                    remove_path_permanent(&p)?;
+                                    count += 1;
+                                }
+                            }
+                            Ok(count)
+                        },
+                        move |res| match res {
+                            Ok(n) => {
+                                r_done();
+                                t_done.show(&format!(
+                                    "Permanently deleted {} {}",
+                                    n,
+                                    if n == 1 { "item" } else { "items" }
+                                ));
+                            }
+                            Err(err) => t_done.show_error(&err),
+                        },
+                    );
+                },
+            );
+            modal_c.show(ModalKind::Confirm, &card);
+        })
+    };
+
+    let open_properties_modal: Rc<dyn Fn(PathBuf)> = {
+        let modal_c = modal.clone();
+        let tags_c = tag_store.clone();
+        Rc::new(move |target: PathBuf| {
+            let tags = tags_c.borrow().tags_for(&target);
+            let m_close = modal_c.clone();
+            let card = build_properties_card(&target, &tags, move || m_close.close());
+            modal_c.show(ModalKind::Properties, &card);
         })
     };
 
@@ -776,7 +1233,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     Err(err) => t_sub.show_error(&err),
                 },
             );
-            modal_c.show(ModalKind::Prompt, &card, None);
+            modal_c.show(ModalKind::Prompt, &card);
             entry.grab_focus();
         })
     };
@@ -811,7 +1268,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     Err(err) => t_sub.show_error(&err),
                 },
             );
-            modal_c.show(ModalKind::Prompt, &card, None);
+            modal_c.show(ModalKind::Prompt, &card);
             entry.grab_focus();
             entry.select_region(0, -1);
         })
@@ -833,7 +1290,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let a_sub = aliases_c.clone();
             let (card, entry) = build_prompt_card(
                 "Bookmark as @Alias",
-                "Jump here quickly anytime by typing @name in the path bar.",
+                "Jump here quickly anytime by typing @name in the address bar.",
                 &suggestion,
                 "e.g. work, bills, assets",
                 "Save Alias",
@@ -856,7 +1313,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     }
                 },
             );
-            modal_c.show(ModalKind::Prompt, &card, None);
+            modal_c.show(ModalKind::Prompt, &card);
             entry.grab_focus();
             entry.select_region(0, -1);
         })
@@ -868,6 +1325,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
         let tags_c = tag_store.clone();
+        let xfer_c = transfers.clone();
         Rc::new(move || {
             let Some(dest_dir) = active_p().current_dir() else {
                 toast_c.show_error("Open a folder to paste items.");
@@ -880,48 +1338,91 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 ClipboardOp::Copy(sources) => {
                     let t_done = toast_c.clone();
                     let r_done = refresh_c.clone();
-                    spawn_bg(
-                        move || copy_items_to_dir(&sources, &dest_dir),
-                        move |res| match res {
-                            Ok(n) => {
-                                r_done();
-                                t_done.show(&format!("Copied {} {}", n, if n == 1 { "item" } else { "items" }));
+                    xfer_c.start_copy(sources, dest_dir, move |snap| {
+                        r_done();
+                        match snap.status {
+                            TransferStatus::Done => {
+                                if let Some(msg) = snap.result_message {
+                                    t_done.show(&msg);
+                                }
                             }
-                            Err(err) => t_done.show_error(&err),
-                        },
-                    );
+                            TransferStatus::Cancelled => t_done.show("Copy cancelled"),
+                            _ => {
+                                if let Some(err) = snap.error {
+                                    t_done.show_error(&err);
+                                }
+                            }
+                        }
+                    });
                 }
                 ClipboardOp::Cut(sources) => {
                     let t_done = toast_c.clone();
                     let r_done = refresh_c.clone();
                     let c_done = clip_c.clone();
                     let ts_done = tags_c.clone();
-                    spawn_bg(
-                        move || move_items_to_dir(&sources, &dest_dir),
-                        move |res| match res {
-                            Ok(moved) => {
-                                {
-                                    let mut ts = ts_done.borrow_mut();
-                                    for (old, new) in &moved {
-                                        ts.rekey_path(old, new);
-                                    }
-                                    let _ = ts.save();
+                    xfer_c.start_move(sources, dest_dir, move |snap| {
+                        if snap.status == TransferStatus::Done {
+                            {
+                                let mut ts = ts_done.borrow_mut();
+                                for (old, new) in &snap.moved_pairs {
+                                    ts.rekey_path(old, new);
                                 }
-                                *c_done.borrow_mut() = None;
-                                r_done();
-                                t_done.show(&format!(
-                                    "Moved {} {}",
-                                    moved.len(),
-                                    if moved.len() == 1 { "item" } else { "items" }
-                                ));
+                                let _ = ts.save();
                             }
-                            Err(err) => t_done.show_error(&err),
-                        },
-                    );
+                            *c_done.borrow_mut() = None;
+                            r_done();
+                            if let Some(msg) = snap.result_message {
+                                t_done.show(&msg);
+                            }
+                        } else if snap.status == TransferStatus::Cancelled {
+                            r_done();
+                            t_done.show("Move cancelled");
+                        } else if let Some(err) = snap.error {
+                            r_done();
+                            t_done.show_error(&err);
+                        }
+                    });
                 }
             }
         })
     };
+
+    let resolve_and_navigate = {
+        let active_p = active_pane.clone();
+        let aliases_c = alias_store.clone();
+        let ql_c = open_quick_look.clone();
+        let toast_c = toast.clone();
+        Rc::new(move |raw: String| {
+            let resolved = {
+                let store = aliases_c.borrow();
+                resolve_input(&raw, &home_dir(), &store)
+            };
+            match resolved {
+                Some(ResolvedLocation::Recent) => active_p().navigate_to(PaneLocation::Recent),
+                Some(ResolvedLocation::Trash) => {
+                    let _ = ensure_trash_dirs_in(&trash_root());
+                    active_p().navigate_to(PaneLocation::Trash);
+                }
+                Some(ResolvedLocation::Tag(tag)) => active_p().navigate_to(PaneLocation::Tag(tag)),
+                Some(ResolvedLocation::Path(p)) if p.is_dir() => {
+                    active_p().navigate_to(PaneLocation::Directory(p));
+                }
+                Some(ResolvedLocation::Path(p)) if p.is_file() => ql_c(p),
+                _ => toast_c.show_error("Folder or @alias not found."),
+            }
+        })
+    };
+
+    // Wire header address bar Enter key
+    {
+        let enter_edit = set_address_edit_mode.clone();
+        let resolve_c = resolve_and_navigate.clone();
+        header_path_entry.connect_activate(move |entry| {
+            let text = entry.text().to_string();
+            enter_edit(false);
+            resolve_c(text);
+        });
+    }
 
     let make_pane_action_handler = {
         let active_p = active_pane.clone();
@@ -930,16 +1431,22 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let clip_c = clipboard.clone();
         let toast_c = toast.clone();
         let tags_c = tag_store.clone();
-        let aliases_c = alias_store.clone();
         let refresh_c = refresh_both_panes.clone();
+        let sync_c = sync_header.clone();
         let ql_c = open_quick_look.clone();
         let rename_c = open_rename_prompt.clone();
         let mkdir_c = open_new_folder_prompt.clone();
         let alias_c = open_alias_prompt.clone();
         let paste_c = execute_paste.clone();
+        let del_c = open_permanent_delete_modal.clone();
+        let prop_c = open_properties_modal.clone();
+        let resolve_c = resolve_and_navigate.clone();
+        let xfer_c = transfers.clone();
 
         move |action: PaneAction| match action {
+            PaneAction::EntriesUpdated => sync_c(),
             PaneAction::OpenExternal(p) => {
+                record_opened_file(&p);
                 if let Err(err) = open_detached(&p) {
                     toast_c.show_error(&err);
                 }
@@ -952,16 +1459,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 };
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
-                spawn_bg(
-                    move || copy_items_to_dir(&paths, &dest),
-                    move |res| match res {
-                        Ok(n) => {
-                            r();
-                            t.show(&format!("Copied {} to other pane", n));
-                        }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                xfer_c.start_copy(paths, dest, move |snap| {
+                    r();
+                    if snap.status == TransferStatus::Done {
+                        t.show("Copied to other pane");
+                    } else if snap.status == TransferStatus::Cancelled {
+                        t.show("Copy cancelled");
+                    } else if let Some(err) = snap.error {
+                        t.show_error(&err);
+                    }
+                });
             }
             PaneAction::MoveToOtherPane(paths) => {
                 let Some(dest) = other_p().and_then(|p| p.current_dir()) else {
@@ -971,32 +1478,31 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
                 let ts = tags_c.clone();
-                spawn_bg(
-                    move || move_items_to_dir(&paths, &dest),
-                    move |res| match res {
-                        Ok(moved) => {
-                            {
-                                let mut store = ts.borrow_mut();
-                                for (old, new) in &moved {
-                                    store.rekey_path(old, new);
-                                }
-                                let _ = store.save();
+                xfer_c.start_move(paths, dest, move |snap| {
+                    if snap.status == TransferStatus::Done {
+                        {
+                            let mut store = ts.borrow_mut();
+                            for (old, new) in &snap.moved_pairs {
+                                store.rekey_path(old, new);
                             }
-                            r();
-                            t.show(&format!("Moved {} to other pane", moved.len()));
+                            let _ = store.save();
                         }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                        r();
+                        t.show("Moved to other pane");
+                    } else if snap.status == TransferStatus::Cancelled {
+                        r();
+                        t.show("Move cancelled");
+                    } else if let Some(err) = snap.error {
+                        r();
+                        t.show_error(&err);
+                    }
+                });
             }
             PaneAction::PinToShelf(paths) => {
                 if let Some(shelf) = shelf_c.borrow().as_ref() {
                     let added = shelf.pin_paths(&paths);
                     if added > 0 {
-                        toast_c.show(&format!(
-                            "Pinned {} to Drop Shelf",
-                            added
-                        ));
+                        toast_c.show(&format!("Pinned {} to Drop Shelf", added));
                     } else {
                         toast_c.show("Already on Drop Shelf");
                     }
@@ -1035,6 +1541,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                     },
                 );
             }
+            PaneAction::PermanentDelete(paths) => del_c(paths),
             PaneAction::RestoreTrash(name) => {
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
@@ -1077,26 +1584,30 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             PaneAction::SmartExtract(p) => {
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
-                spawn_bg(
-                    move || smart_extract(&p),
-                    move |res| match res {
-                        Ok(dest) => {
-                            r();
-                            let name = dest
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("folder");
-                            t.show(&format!("Extracted to {}", name));
+                xfer_c.start_extract(p, move |snap| {
+                    r();
+                    if snap.status == TransferStatus::Done {
+                        if let Some(msg) = snap.result_message {
+                            t.show(&msg);
                         }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                    } else if let Some(err) = snap.error {
+                        t.show_error(&err);
+                    }
+                });
             }
             PaneAction::OpenTerminal(dir) => {
                 if let Err(err) = open_in_terminal(&dir) {
                     toast_c.show_error(&err);
                 }
             }
+            PaneAction::OpenContainingFolder(file_path) => {
+                if let Some(parent) = file_path.parent().map(Path::to_path_buf) {
+                    let pane = active_p();
+                    pane.navigate_to(PaneLocation::Directory(parent));
+                    pane.select_single_path(&file_path);
+                }
+            }
+            PaneAction::Properties(p) => prop_c(p),
             PaneAction::NewFolder => mkdir_c(),
             PaneAction::ToggleTag(p, tag) => {
                 let added = {
@@ -1113,31 +1624,16 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 });
             }
             PaneAction::BookmarkAlias(dir) => alias_c(dir),
-            PaneAction::ResolvePathInput(raw) => {
-                let resolved = {
-                    let store = aliases_c.borrow();
-                    resolve_input(&raw, &home_dir(), &store)
-                };
-                match resolved {
-                    Some(ResolvedLocation::Trash) => active_p().navigate_to(PaneLocation::Trash),
-                    Some(ResolvedLocation::Tag(tag)) => active_p().navigate_to(PaneLocation::Tag(tag)),
-                    Some(ResolvedLocation::Path(p)) if p.is_dir() => {
-                        active_p().navigate_to(PaneLocation::Directory(p));
-                    }
-                    Some(ResolvedLocation::Path(p)) if p.is_file() => ql_c(p),
-                    _ => toast_c.show_error("Folder or @alias not found."),
-                }
-            }
+            PaneAction::ResolvePathInput(raw) => resolve_c(raw),
         }
     };
 
-    // Build Left & Right reusable FilePanes
     let left_pane = FilePane::new(
-        PaneLocation::Directory(initial_dir.clone()),
+        PaneLocation::Directory(initial_dir),
         PaneCallbacks {
             on_focus: {
                 let idx_c = active_pane_idx.clone();
-                let sync_c = sync_toolbar.clone();
+                let sync_c = sync_header.clone();
                 Rc::new(move || {
                     if idx_c.replace(0) != 0 {
                         sync_c();
@@ -1145,7 +1641,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 })
             },
             on_navigate: {
-                let sync_c = sync_toolbar.clone();
+                let sync_c = sync_header.clone();
                 Rc::new(move |_| sync_c())
             },
             on_action: Rc::new(make_pane_action_handler.clone()),
@@ -1162,7 +1658,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         PaneCallbacks {
             on_focus: {
                 let idx_c = active_pane_idx.clone();
-                let sync_c = sync_toolbar.clone();
+                let sync_c = sync_header.clone();
                 Rc::new(move || {
                     if idx_c.replace(1) != 1 {
                         sync_c();
@@ -1170,7 +1666,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 })
             },
             on_navigate: {
-                let sync_c = sync_toolbar.clone();
+                let sync_c = sync_header.clone();
                 Rc::new(move |_| sync_c())
             },
             on_action: Rc::new(make_pane_action_handler),
@@ -1188,12 +1684,21 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     paned.set_start_child(Some(left_pane.widget()));
     paned.set_end_child(None::<&GtkBox>);
 
-    // Populate Sidebar Places
+    // Populate Sidebar Places (auto-ensuring standard directories & Trash exist on click)
     for (label, icon, badge, loc) in places {
         let btn = gulf_ui::sidebar_nav_button(icon, badge, label);
         let active_p = active_pane.clone();
         let target = loc.clone();
         btn.connect_clicked(move |_| {
+            match &target {
+                PaneLocation::Directory(dir) => {
+                    let _ = ensure_dir_exists(dir);
+                }
+                PaneLocation::Trash => {
+                    let _ = ensure_trash_dirs_in(&trash_root());
+                }
+                PaneLocation::Recent | PaneLocation::Tag(_) => {}
+            }
             active_p().navigate_to(target.clone());
         });
         nav_box.append(&btn);
@@ -1249,6 +1754,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let refresh_c = refresh_both_panes.clone();
             let tags_c = tag_store.clone();
             let s_slot = shelf_slot.clone();
+            let xfer_c = transfers.clone();
             Rc::new(move |paths| {
                 let Some(dest) = active_p().current_dir() else {
                     toast_c.show_error("Open a folder to move shelf items here.");
@@ -1258,26 +1764,28 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let r = refresh_c.clone();
                 let ts = tags_c.clone();
                 let s_done = s_slot.clone();
-                spawn_bg(
-                    move || move_items_to_dir(&paths, &dest),
-                    move |res| match res {
-                        Ok(moved) => {
-                            {
-                                let mut store = ts.borrow_mut();
-                                for (old, new) in &moved {
-                                    store.rekey_path(old, new);
-                                }
-                                let _ = store.save();
+                xfer_c.start_move(paths, dest, move |snap| {
+                    if snap.status == TransferStatus::Done {
+                        {
+                            let mut store = ts.borrow_mut();
+                            for (old, new) in &snap.moved_pairs {
+                                store.rekey_path(old, new);
                             }
-                            if let Some(sh) = s_done.borrow().as_ref() {
-                                sh.clear();
-                            }
-                            r();
-                            t.show(&format!("Moved {} items from Shelf", moved.len()));
+                            let _ = store.save();
                         }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                        if let Some(sh) = s_done.borrow().as_ref() {
+                            sh.clear();
+                        }
+                        r();
+                        t.show(&format!("Moved {} items from Shelf", snap.moved_pairs.len()));
+                    } else if snap.status == TransferStatus::Cancelled {
+                        r();
+                        t.show("Move cancelled");
+                    } else if let Some(err) = snap.error {
+                        r();
+                        t.show_error(&err);
+                    }
+                });
             })
         },
         on_copy_all: {
@@ -1285,6 +1793,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let toast_c = toast.clone();
             let refresh_c = refresh_both_panes.clone();
             let s_slot = shelf_slot.clone();
+            let xfer_c = transfers.clone();
             Rc::new(move |paths| {
                 let Some(dest) = active_p().current_dir() else {
                     toast_c.show_error("Open a folder to copy shelf items here.");
@@ -1293,19 +1802,23 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
                 let s_done = s_slot.clone();
-                spawn_bg(
-                    move || copy_items_to_dir(&paths, &dest),
-                    move |res| match res {
-                        Ok(n) => {
-                            if let Some(sh) = s_done.borrow().as_ref() {
-                                sh.clear();
-                            }
-                            r();
-                            t.show(&format!("Copied {} items from Shelf", n));
+                xfer_c.start_copy(paths, dest, move |snap| {
+                    if snap.status == TransferStatus::Done {
+                        if let Some(sh) = s_done.borrow().as_ref() {
+                            sh.clear();
                         }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                        r();
+                        if let Some(msg) = snap.result_message {
+                            t.show(&msg);
+                        }
+                    } else if snap.status == TransferStatus::Cancelled {
+                        r();
+                        t.show("Copy cancelled");
+                    } else if let Some(err) = snap.error {
+                        r();
+                        t.show_error(&err);
+                    }
+                });
             })
         },
         on_archive: {
@@ -1313,6 +1826,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             let toast_c = toast.clone();
             let refresh_c = refresh_both_panes.clone();
             let s_slot = shelf_slot.clone();
+            let xfer_c = transfers.clone();
             Rc::new(move |paths, use_zip| {
                 let Some(dest) = active_p().current_dir() else {
                     toast_c.show_error("Open a folder to save the archive.");
@@ -1321,29 +1835,47 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 let t = toast_c.clone();
                 let r = refresh_c.clone();
                 let s_done = s_slot.clone();
-                spawn_bg(
-                    move || create_archive(&paths, &dest, "shelf-archive", use_zip),
-                    move |res| match res {
-                        Ok(out_path) => {
-                            if let Some(sh) = s_done.borrow().as_ref() {
-                                sh.clear();
-                            }
-                            r();
-                            let name = out_path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("archive");
-                            t.show(&format!("Created {}", name));
+                xfer_c.start_archive(paths, dest, "shelf-archive", use_zip, move |snap| {
+                    if snap.status == TransferStatus::Done {
+                        if let Some(sh) = s_done.borrow().as_ref() {
+                            sh.clear();
                         }
-                        Err(err) => t.show_error(&err),
-                    },
-                );
+                        r();
+                        if let Some(msg) = snap.result_message {
+                            t.show(&msg);
+                        }
+                    } else if let Some(err) = snap.error {
+                        t.show_error(&err);
+                    }
+                });
             })
         },
     });
     *shelf_slot.borrow_mut() = Some(shelf.clone());
 
-    // Toolbar button wiring
+    let toggle_dual_pane = {
+        let dual_c = dual_pane_enabled.clone();
+        let paned_c = paned.clone();
+        let right_c = right_pane.clone();
+        let idx_c = active_pane_idx.clone();
+        let sync_c = sync_header.clone();
+        Rc::new(move || {
+            let next = !dual_c.get();
+            dual_c.set(next);
+            if next {
+                paned_c.set_end_child(Some(right_c.widget()));
+                right_c.refresh();
+                let half = (paned_c.width() / 2).max(300);
+                paned_c.set_position(half);
+            } else {
+                paned_c.set_end_child(None::<&GtkBox>);
+                idx_c.set(0);
+            }
+            sync_c();
+        })
+    };
+
+    // Header button wiring
     {
         let ap = active_pane.clone();
         back_btn.connect_clicked(move |_| ap().go_back());
@@ -1378,77 +1910,167 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         });
     }
     {
-        let u_cb = run_undo_tidy.clone();
-        undo_tidy_btn.connect_clicked(move |_| u_cb());
-    }
-    {
-        let td = open_tidy_dialog.clone();
-        tidy_btn.connect_clicked(move |_| td());
-    }
-
-    let toggle_dual_pane = {
-        let dual_c = dual_pane_enabled.clone();
-        let paned_c = paned.clone();
-        let right_c = right_pane.clone();
-        let dual_b = dual_btn.clone();
-        let idx_c = active_pane_idx.clone();
-        let sync_c = sync_toolbar.clone();
-        Rc::new(move || {
-            let next = !dual_c.get();
-            dual_c.set(next);
-            gulf_ui::set_css_flag(&dual_b, "active", next);
-            if next {
-                paned_c.set_end_child(Some(right_c.widget()));
-                right_c.refresh();
-                let half = (paned_c.width() / 2).max(320);
-                paned_c.set_position(half);
-            } else {
-                paned_c.set_end_child(None::<&GtkBox>);
-                idx_c.set(0);
-            }
-            sync_c();
-        })
-    };
-    {
-        let tdp = toggle_dual_pane.clone();
-        dual_btn.connect_clicked(move |_| tdp());
+        let org = open_organize_dialog.clone();
+        organize_btn.connect_clicked(move |_| org());
     }
     {
         let ap = active_pane.clone();
-        let sync_c = sync_toolbar.clone();
-        view_btn.connect_clicked(move |_| {
-            let p = ap();
-            let next = match p.view_mode() {
-                ViewMode::Grid => ViewMode::List,
-                ViewMode::List => ViewMode::Grid,
-            };
-            p.set_view_mode(next);
+        let sync_c = sync_header.clone();
+        grid_view_btn.connect_clicked(move |_| {
+            ap().set_view_mode(ViewMode::Grid);
             sync_c();
         });
     }
     {
-        let mk = open_new_folder_prompt.clone();
-        new_folder_btn.connect_clicked(move |_| mk());
-    }
-    {
         let ap = active_pane.clone();
-        let sync_c = sync_toolbar.clone();
-        hidden_btn.connect_clicked(move |_| {
-            let p = ap();
-            p.set_show_hidden(!p.show_hidden());
+        let sync_c = sync_header.clone();
+        list_view_btn.connect_clicked(move |_| {
+            ap().set_view_mode(ViewMode::List);
             sync_c();
+        });
+    }
+
+    // Overflow Menu (⋯): Split View, New Folder, Show Hidden, Sort, Undo Organize
+    {
+        let pop_slot = overflow_pop_slot.clone();
+        let dual_c = dual_pane_enabled.clone();
+        let tdp = toggle_dual_pane.clone();
+        let mk = open_new_folder_prompt.clone();
+        let ap = active_pane.clone();
+        let sync_c = sync_header.clone();
+        let undo_c = run_undo_organize.clone();
+
+        overflow_btn.connect_clicked(move |btn| {
+            if let Some(old) = pop_slot.borrow_mut().take() {
+                old.popdown();
+                old.unparent();
+                return;
+            }
+            let pop = Popover::new();
+            pop.add_css_class("context-popover");
+            pop.set_has_arrow(false);
+            pop.set_parent(btn);
+            {
+                let slot_c = pop_slot.clone();
+                pop.connect_closed(move |p| {
+                    let mut g = slot_c.borrow_mut();
+                    if g.as_ref() == Some(p) {
+                        g.take();
+                    }
+                });
+            }
+
+            let box_v = GtkBox::new(Orientation::Vertical, 2);
+            box_v.set_size_request(215, -1);
+
+            let mk_item = |text: &str| -> Button {
+                let b = Button::new();
+                b.add_css_class("context-menu-btn");
+                let lbl = Label::new(Some(text));
+                lbl.set_halign(Align::Start);
+                lbl.set_xalign(0.0);
+                b.set_child(Some(&lbl));
+                b
+            };
+
+            let split_txt = if dual_c.get() {
+                "✓  Split View  (F3)"
+            } else {
+                "Split View  (F3)"
+            };
+            let split_item = mk_item(split_txt);
+            {
+                let pop_c = pop.clone();
+                let tdp_c = tdp.clone();
+                split_item.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    tdp_c();
+                });
+            }
+            box_v.append(&split_item);
+
+            let new_dir_item = mk_item("New Folder  (Ctrl+Shift+N)");
+            {
+                let pop_c = pop.clone();
+                let mk_c = mk.clone();
+                new_dir_item.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    mk_c();
+                });
+            }
+            box_v.append(&new_dir_item);
+
+            let hidden_txt = if ap().show_hidden() {
+                "✓  Show Hidden  (Ctrl+H)"
+            } else {
+                "Show Hidden  (Ctrl+H)"
+            };
+            let hidden_item = mk_item(hidden_txt);
+            {
+                let pop_c = pop.clone();
+                let ap_c = ap.clone();
+                let sc = sync_c.clone();
+                hidden_item.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    let p = ap_c();
+                    p.set_show_hidden(!p.show_hidden());
+                    sc();
+                });
+            }
+            box_v.append(&hidden_item);
+
+            box_v.append(&gulf_ui::divider());
+            let sort_hdr = Label::new(Some("Sort by"));
+            sort_hdr.add_css_class("file-meta-label");
+            sort_hdr.set_halign(Align::Start);
+            sort_hdr.set_margin_start(8);
+            sort_hdr.set_margin_top(2);
+            box_v.append(&sort_hdr);
+
+            let (active_col, active_dir) = ap().sort_state();
+            for col in SortColumn::ALL {
+                let text = if col == active_col {
+                    format!("{}  {}", col.label(), active_dir.arrow())
+                } else {
+                    col.label().to_string()
+                };
+                let item = mk_item(&text);
+                let pop_c = pop.clone();
+                let ap_c = ap.clone();
+                item.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    ap_c().toggle_sort(col);
+                });
+                box_v.append(&item);
+            }
+
+            if has_last_tidy_manifest() {
+                box_v.append(&gulf_ui::divider());
+                let undo_item = mk_item("Undo Last Organize");
+                let pop_c = pop.clone();
+                let u_c = undo_c.clone();
+                undo_item.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    u_c();
+                });
+                box_v.append(&undo_item);
+            }
+
+            pop.set_child(Some(&box_v));
+            *pop_slot.borrow_mut() = Some(pop.clone());
+            pop.popup();
         });
     }
 
     // Assemble main window
-    main_col.append(&toolbar);
+    main_col.append(&header_bar);
     main_col.append(&paned);
     main_col.append(shelf.widget());
     root.append(&sidebar);
     root.append(&main_col);
     win.set_child(Some(toast.overlay()));
 
-    // Global keyboard shortcuts (never hijack Space/typing while an Entry or TextView has focus)
+    // Global Windows & Deepin keyboard shortcuts (strictly guarded while typing!)
     let key_ctrl = EventControllerKey::new();
     key_ctrl.set_propagation_phase(PropagationPhase::Capture);
     {
@@ -1459,14 +2081,18 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
         let ql = open_quick_look.clone();
         let ren = open_rename_prompt.clone();
         let mk = open_new_folder_prompt.clone();
+        let del_perm = open_permanent_delete_modal.clone();
+        let props = open_properties_modal.clone();
         let paste_c = execute_paste.clone();
         let clip_c = clipboard.clone();
         let shelf_c = shelf_slot.clone();
         let toast_c = toast.clone();
         let refresh_c = refresh_both_panes.clone();
-        let sync_c = sync_toolbar.clone();
+        let sync_c = sync_header.clone();
         let fe = filter_entry.clone();
         let ft = filter_toggle.clone();
+        let set_edit = set_address_edit_mode.clone();
+        let edit_flag = path_edit_active.clone();
 
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
@@ -1477,6 +2103,10 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             if key == gdk::Key::Escape {
                 if modal_c.is_open() {
                     modal_c.close();
+                    return glib::Propagation::Stop;
+                }
+                if edit_flag.get() {
+                    set_edit(false);
                     return glib::Propagation::Stop;
                 }
                 if ap().is_path_entry_focused() {
@@ -1508,7 +2138,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             }
 
             if ctrl && (key == gdk::Key::l || key == gdk::Key::L) {
-                ap().set_path_edit_mode(true);
+                set_edit(true);
                 return glib::Propagation::Stop;
             }
 
@@ -1519,8 +2149,33 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
                 return glib::Propagation::Stop;
             }
 
+            // NEVER intercept Backspace, Space, Ctrl+A, etc. while any text input has focus.
             if typing {
                 return glib::Propagation::Proceed;
+            }
+
+            if key == gdk::Key::BackSpace {
+                let p = ap();
+                if p.can_go_back() {
+                    p.go_back();
+                } else if p.can_go_up() {
+                    p.go_up();
+                }
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl && (key == gdk::Key::a || key == gdk::Key::A) {
+                ap().select_all();
+                return glib::Propagation::Stop;
+            }
+
+            if alt && (key == gdk::Key::Return || key == gdk::Key::KP_Enter) {
+                if let Some(entry) = ap().selected_entry() {
+                    props(entry.path);
+                } else if let Some(dir) = ap().current_dir() {
+                    props(dir);
+                }
+                return glib::Propagation::Stop;
             }
 
             if key == gdk::Key::space {
@@ -1550,25 +2205,29 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
             if key == gdk::Key::Delete {
                 let paths = ap().selected_paths();
                 if !paths.is_empty() && ap().current_dir().is_some() {
-                    let t = toast_c.clone();
-                    let r = refresh_c.clone();
-                    spawn_bg(
-                        move || -> Result<usize, String> {
-                            let mut c = 0usize;
-                            for p in paths {
-                                move_to_trash(&p)?;
-                                c += 1;
-                            }
-                            Ok(c)
-                        },
-                        move |res| match res {
-                            Ok(n) => {
-                                r();
-                                t.show(&format!("Moved {} to Trash", n));
-                            }
-                            Err(err) => t.show_error(&err),
-                        },
-                    );
+                    if shift {
+                        del_perm(paths);
+                    } else {
+                        let t = toast_c.clone();
+                        let r = refresh_c.clone();
+                        spawn_bg(
+                            move || -> Result<usize, String> {
+                                let mut c = 0usize;
+                                for p in paths {
+                                    move_to_trash(&p)?;
+                                    c += 1;
+                                }
+                                Ok(c)
+                            },
+                            move |res| match res {
+                                Ok(n) => {
+                                    r();
+                                    t.show(&format!("Moved {} to Trash", n));
+                                }
+                                Err(err) => t.show_error(&err),
+                            },
+                        );
+                    }
                     return glib::Propagation::Stop;
                 }
             }
@@ -1700,7 +2359,7 @@ fn build_ui(app: &Application, initial_dir: PathBuf) {
     }
 
     refresh_tag_counts();
-    sync_toolbar();
+    sync_header();
     win.present();
 }
 

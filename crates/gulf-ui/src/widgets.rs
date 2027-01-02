@@ -3,9 +3,13 @@
 use crate::tokens::{BADGE_ICON_PX, BADGE_SIZE_PX};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Expander, Image, Label, Orientation, PolicyType, ScrolledWindow,
-    Widget,
+    gdk, Align, Box as GtkBox, Button, Expander, GestureClick, Image, Label, Orientation,
+    PolicyType, PropagationPhase, ScrolledWindow, Widget,
 };
+use std::cell::Cell;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 pub fn set_css_flag<W: IsA<Widget>>(widget: &W, class_name: &str, enabled: bool) {
     if enabled {
@@ -177,6 +181,18 @@ pub fn setting_row_stacked<W: IsA<Widget>>(
     root
 }
 
+fn spawn_niri_action(args: &[&str]) {
+    let _ = Command::new("niri")
+        .arg("msg")
+        .arg("action")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+}
+
 /// Builds the frosted circular top-right window close (`×`) button.
 pub fn close_button() -> Button {
     let btn = Button::with_label("×");
@@ -186,6 +202,80 @@ pub fn close_button() -> Button {
     btn.set_margin_top(14);
     btn.set_margin_end(16);
     btn
+}
+
+/// Builds Windows-friendly frosted window controls (`−`, `□`, `×`):
+/// - `−` moves the window cleanly to the `gulf-minimized` Dock workspace.
+/// - `□` toggles `maximize-column` (Right-click or Shift+Click cycles preset widths).
+/// - `×` invokes `on_close`.
+pub fn window_controls<F: Fn() + 'static>(on_close: F) -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 5);
+    row.add_css_class("window-controls");
+    row.set_halign(Align::End);
+    row.set_valign(Align::Center);
+
+    let min_btn = Button::with_label("−");
+    min_btn.add_css_class("window-ctrl-btn");
+    min_btn.add_css_class("window-min-btn");
+    min_btn.set_valign(Align::Center);
+    min_btn.set_focusable(false);
+    min_btn.set_tooltip_text(Some("Minimize to Dock"));
+    min_btn.connect_clicked(|_| {
+        spawn_niri_action(&["move-window-to-workspace", "--focus", "false", "gulf-minimized"]);
+    });
+
+    let max_btn = Button::with_label("□");
+    max_btn.add_css_class("window-ctrl-btn");
+    max_btn.add_css_class("window-max-btn");
+    max_btn.set_valign(Align::Center);
+    max_btn.set_focusable(false);
+    max_btn.set_tooltip_text(Some("Maximize (Right-click or Shift+Click for 50% / 100%)"));
+
+    let shift_pressed = Rc::new(Cell::new(false));
+    {
+        let shift_c = shift_pressed.clone();
+        let lclick = GestureClick::new();
+        lclick.set_button(1);
+        lclick.set_propagation_phase(PropagationPhase::Capture);
+        lclick.connect_pressed(move |gesture, _, _, _| {
+            let is_shift = gesture
+                .current_event_state()
+                .contains(gdk::ModifierType::SHIFT_MASK);
+            shift_c.set(is_shift);
+        });
+        max_btn.add_controller(lclick);
+    }
+    {
+        let shift_c = shift_pressed.clone();
+        max_btn.connect_clicked(move |_| {
+            if shift_c.replace(false) {
+                spawn_niri_action(&["switch-preset-column-width"]);
+            } else {
+                spawn_niri_action(&["maximize-column"]);
+            }
+        });
+    }
+    {
+        let rclick = GestureClick::new();
+        rclick.set_button(3);
+        rclick.connect_pressed(|_, _, _, _| {
+            spawn_niri_action(&["switch-preset-column-width"]);
+        });
+        max_btn.add_controller(rclick);
+    }
+
+    let close_btn = Button::with_label("×");
+    close_btn.add_css_class("window-ctrl-btn");
+    close_btn.add_css_class("window-close-btn");
+    close_btn.set_valign(Align::Center);
+    close_btn.set_focusable(false);
+    close_btn.set_tooltip_text(Some("Close"));
+    close_btn.connect_clicked(move |_| on_close());
+
+    row.append(&min_btn);
+    row.append(&max_btn);
+    row.append(&close_btn);
+    row
 }
 
 /// Builds a styled collapsible `gtk4::Expander` for 3-tier pages (collapsed by default).

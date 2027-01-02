@@ -19,6 +19,7 @@ pub use tokens::{AccentPreset, AccentTokens, GlassSurfaceTokens, SurfaceMode};
 pub use widgets::{
     advanced_expander, close_button, divider, glass_card, page_header, page_scroll,
     pastel_icon_badge, set_css_flag, setting_row, setting_row_stacked, sidebar_nav_button,
+    window_controls,
 };
 
 #[cfg(test)]

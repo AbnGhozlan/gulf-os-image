@@ -190,41 +190,6 @@ pub fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
     remove_path_permanent(src)
 }
 
-pub fn copy_items_to_dir(sources: &[PathBuf], dest_dir: &Path) -> Result<usize, String> {
-    let mut count = 0usize;
-    for src in sources {
-        if !src.exists() {
-            continue;
-        }
-        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let target = collision_safe_path(dest_dir, name, src.is_dir());
-        copy_recursive(src, &target)?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-pub fn move_items_to_dir(sources: &[PathBuf], dest_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let mut moved = Vec::new();
-    for src in sources {
-        if !src.exists() {
-            continue;
-        }
-        if src.parent() == Some(dest_dir) {
-            continue;
-        }
-        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let target = collision_safe_path(dest_dir, name, src.is_dir());
-        move_path(src, &target)?;
-        moved.push((src.clone(), target));
-    }
-    Ok(moved)
-}
-
 pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     let trimmed = new_name.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
@@ -249,12 +214,91 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
         return Err("Please enter a valid folder name.".to_string());
     }
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not prepare parent folder: {}", e))?;
     let target = parent.join(trimmed);
     if target.exists() {
         return Err(format!("'{}' already exists.", trimmed));
     }
     fs::create_dir(&target).map_err(|e| format!("Could not create folder: {}", e))?;
     Ok(target)
+}
+
+// ── Standard XDG Directories & Properties Helpers ───────────────────────────
+
+pub const STANDARD_USER_DIRS: &[&str] = &[
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Music",
+    "Videos",
+];
+
+pub fn ensure_dir_exists(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|e| format!("Could not create folder '{}': {}", path.display(), e))
+}
+
+pub fn ensure_trash_dirs_in(root: &Path) -> Result<(), String> {
+    fs::create_dir_all(root.join("files"))
+        .map_err(|e| format!("Could not create Trash files folder: {}", e))?;
+    fs::create_dir_all(root.join("info"))
+        .map_err(|e| format!("Could not create Trash info folder: {}", e))
+}
+
+pub fn ensure_standard_user_dirs_in(home: &Path, trash_dir: &Path) {
+    for name in STANDARD_USER_DIRS {
+        let _ = ensure_dir_exists(&home.join(name));
+    }
+    let _ = ensure_trash_dirs_in(trash_dir);
+}
+
+pub fn ensure_standard_user_dirs() {
+    ensure_standard_user_dirs_in(&crate::tags::home_dir(), &trash_root());
+}
+
+pub fn compute_dir_size_and_count(path: &Path) -> (u64, usize) {
+    let mut total_bytes = 0u64;
+    let mut item_count = 0usize;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            item_count += 1;
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                stack.push(p);
+            } else {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (total_bytes, item_count)
+}
+
+pub fn format_permissions(mode: u32) -> String {
+    let bits = [
+        (0o400, 'r'),
+        (0o200, 'w'),
+        (0o100, 'x'),
+        (0o040, 'r'),
+        (0o020, 'w'),
+        (0o010, 'x'),
+        (0o004, 'r'),
+        (0o002, 'w'),
+        (0o001, 'x'),
+    ];
+    let mut text = String::with_capacity(9);
+    for (mask, ch) in bits {
+        text.push(if mode & mask != 0 { ch } else { '-' });
+    }
+    format!("{} ({:04o})", text, mode & 0o7777)
 }
 
 // ── FreeDesktop Trash Specification ──────────────────────────────────────────
@@ -649,6 +693,8 @@ pub fn smart_extract(archive_path: &Path) -> Result<PathBuf, String> {
     let parent = archive_path
         .parent()
         .ok_or_else(|| "Invalid archive location.".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not prepare extraction parent folder: {}", e))?;
     let entries = list_archive_entries(archive_path)?;
     let strategy = detect_extract_strategy(&entries);
 
@@ -708,6 +754,8 @@ pub fn create_archive(
     if valid.is_empty() {
         return Err("No existing items to archive.".to_string());
     }
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Could not prepare archive folder: {}", e))?;
     let ext = if use_zip { ".zip" } else { ".tar.gz" };
     let out_path = collision_safe_path(dest_dir, &format!("{}{}", base_name, ext), false);
 
@@ -940,5 +988,33 @@ mod tests {
         let out = "     1B-blocks       Avail\n  107374182400 17179869184\n";
         assert_eq!(parse_df_output(out), Some((107_374_182_400, 17_179_869_184)));
         assert_eq!(parse_df_output("bad output"), None);
+    }
+
+    #[test]
+    fn ensures_standard_user_dirs_and_creates_missing_parents() {
+        let home = temp_dir("xdg-home");
+        let trash = temp_dir("xdg-trash");
+
+        ensure_standard_user_dirs_in(&home, &trash);
+        for name in STANDARD_USER_DIRS {
+            assert!(home.join(name).is_dir(), "missing {}", name);
+        }
+        assert!(trash.join("files").is_dir());
+        assert!(trash.join("info").is_dir());
+
+        // Idempotent second run.
+        ensure_standard_user_dirs_in(&home, &trash);
+
+        // create_folder auto-creates missing parent directories.
+        let nested_parent = home.join("Missing/SubParent");
+        let created = create_folder(&nested_parent, "NewDir").expect("create_folder");
+        assert!(created.is_dir());
+        assert_eq!(created, nested_parent.join("NewDir"));
+
+        assert_eq!(format_permissions(0o100755), "rwxr-xr-x (0755)");
+        assert_eq!(format_permissions(0o100644), "rw-r--r-- (0644)");
+
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&trash);
     }
 }
