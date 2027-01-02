@@ -15,6 +15,7 @@ debug {
 }
 
 // Startup wallpaper, native Rust + GTK4 desktop shell, and essential Wayland services
+spawn-at-startup "sh" "-c" "XDG_CURRENT_DESKTOP=niri dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
 spawn-at-startup "swaybg" "-i" "/usr/share/backgrounds/gulf-os/wallpaper.png" "-m" "fill"
 spawn-at-startup "gulf-shell"
 spawn-at-startup "wl-paste" "--watch" "cliphist" "store"
@@ -113,10 +114,23 @@ window-rule {
     }
 }
 
+// Frosted Liquid Glass floating centered Spotlight launcher
+window-rule {
+    match app-id="gulf-launcher"
+    open-floating true
+    default-column-width { fixed 620; }
+    geometry-corner-radius 20.0
+    clip-to-geometry true
+    draw-border-with-background false
+    background-effect {
+        blur true
+    }
+}
+
 // Keybindings (Mod = Super, plus Alt shortcuts for GNOME Boxes reliability)
 binds {
-    // Applications & Gulf AI (native gulf-shell overlays)
-    Mod+Space { spawn "gulf-shell" "--toggle" "launcher"; }
+    // Applications & Gulf AI (native Spotlight launcher + gulf-shell overlays)
+    Mod+Space { spawn "sh" "-c" "pkill -x gulf-launcher || gulf-launcher"; }
     Mod+Ctrl+Space { spawn "gulf-shell" "--toggle" "ai"; }
     Mod+Shift+A { spawn "gulf-shell" "--toggle" "followalong"; }
     Mod+Q { spawn "foot"; }

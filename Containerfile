@@ -21,6 +21,11 @@ COPY apps/gulf-settings/Cargo.toml ./Cargo.toml
 COPY apps/gulf-settings/src ./src
 RUN CARGO_HOME=/tmp/cargo cargo build --release
 
+WORKDIR /build/apps/gulf-launcher
+COPY apps/gulf-launcher/Cargo.toml ./Cargo.toml
+COPY apps/gulf-launcher/src ./src
+RUN CARGO_HOME=/tmp/cargo cargo build --release
+
 # Gulf OS 0.1 (Atomic) — Base bootc image
 #
 # Verified Fedora RPMs (Fedora 45):
@@ -104,7 +109,8 @@ COPY system_files/etc/xdg/mako/config /etc/xdg/mako/config
 COPY system_files/usr/share/gulf-os/niri/config.kdl /usr/share/gulf-os/niri/config.kdl
 COPY system_files/usr/bin/gulf-session /usr/bin/gulf-session
 RUN chmod 0755 /usr/bin/gulf-session && \
-    chmod 0644 /etc/xdg/mako/config && \
+    chmod 0644 /etc/xdg/mako/config /usr/share/xdg-desktop-portal/niri-portals.conf && \
+    rm -f /usr/share/dbus-1/services/fr.emersion.mako.service && \
     niri validate -c /usr/share/gulf-os/niri/config.kdl && \
     if [ ! -e /usr/lib/opt/brave.com ]; then rm -f /usr/lib/tmpfiles.d/gulf-brave.conf; fi
 
@@ -116,6 +122,7 @@ RUN dnf install -y greetd cage adwaita-icon-theme openssl && \
 COPY --from=greeter-builder /build/greeter/target/release/gulf-greeter /usr/bin/gulf-greeter
 COPY --from=greeter-builder /build/gulf-shell/target/release/gulf-shell /usr/bin/gulf-shell
 COPY --from=greeter-builder /build/apps/gulf-settings/target/release/gulf-settings /usr/bin/gulf-settings
+COPY --from=greeter-builder /build/apps/gulf-launcher/target/release/gulf-launcher /usr/bin/gulf-launcher
 COPY --from=greeter-builder /build/wallpapers /usr/share/backgrounds/gulf-os
 COPY system_files/etc/greetd/config.toml /etc/greetd/config.toml
 COPY greeter/system/pam-greetd /etc/pam.d/greetd
@@ -130,7 +137,7 @@ RUN set -eux && \
     grep -q '^PRETTY_NAME="Gulf OS 0.1 (Atomic)"$' /usr/lib/os-release && \
     mkdir -p /var/lib/gulf-os/greeter-state && \
     chmod 1777 /var/lib/gulf-os/greeter-state && \
-    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
+    chmod 0755 /usr/bin/gulf-greeter /usr/bin/gulf-shell /usr/bin/gulf-settings /usr/bin/gulf-launcher /usr/libexec/gulf-pin-auth /usr/bin/gulf-set-pin && \
     chmod 0644 /etc/greetd/config.toml /etc/pam.d/greetd && \
     systemctl mask kmsconvt@.service && \
     (systemctl disable getty@tty1.service || true) && \

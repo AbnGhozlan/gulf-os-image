@@ -17,5 +17,6 @@ fi
 
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=niri
+dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
 
 exec niri --session

@@ -233,10 +233,13 @@ impl BottomShelf {
         launcher_btn.add_css_class("dock-launcher-btn");
         launcher_btn.set_valign(Align::Center);
         launcher_btn.set_tooltip_text(Some("Applications (Mod+Space)"));
-        {
-            let toggle = on_toggle.clone();
-            launcher_btn.connect_clicked(move |_| toggle(OverlayKind::Launcher));
-        }
+        launcher_btn.connect_clicked(|_| {
+            spawn_detached(&[
+                "sh".to_string(),
+                "-c".to_string(),
+                "pkill -x gulf-launcher || gulf-launcher".to_string(),
+            ]);
+        });
 
         let sep = Separator::new(Orientation::Vertical);
         sep.add_css_class("dock-separator");
