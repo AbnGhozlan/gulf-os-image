@@ -1,23 +1,22 @@
 use crate::ai_engine::{self, AiResponse, ChatTurn, DesktopCommand, FollowAlongAction};
 use crate::chat_history::{self, ChatMessage, ChatStore, ChatThread};
-use crate::companion::{self, CompanionMood, CompanionState};
-use crate::config::{self, AiConfig, AiProvider, CompanionConfig};
+use crate::companion::{CompanionMood, CompanionState};
+use crate::config::{self, AiConfig, AiProvider};
 use crate::doctor::{self, DoctorReport, HealthLevel};
 use crate::ipc::OsdKind;
-use crate::modes::{self, EntryMode};
+use crate::modes;
 use crate::niri;
 use crate::overlays::{CardAnchor, OverlayHost};
 use crate::sysinfo;
 use crate::widgets::{self, CompleteTaskResult, TasksWidgetHandle};
 use gtk::prelude::*;
 use gtk::{
-    glib, pango, Align, Application, Box as GtkBox, Button, CheckButton, DrawingArea, Entry, Label,
-    Orientation, PolicyType, Revealer, RevealerTransitionType, Scale, ScrolledWindow, SpinButton,
+    glib, pango, Align, Application, Box as GtkBox, Button, Entry, Label,
+    Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow,
     Stack, StackTransitionType,
 };
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
-use std::f64::consts::PI;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -31,29 +30,7 @@ thread_local! {
     static DOCTOR_FIX_CALLBACKS: RefCell<Vec<(u64, Box<dyn FnOnce(Result<String, String>)>)>> = const { RefCell::new(Vec::new()) };
 }
 
-const HAIR_COLOR_PRESETS: &[(&str, &str)] = &[
-    ("Slate", "#22303c"),
-    ("Jet", "#111827"),
-    ("Chestnut", "#5c3a21"),
-    ("Amber", "#a16207"),
-    ("Emerald", "#0f766e"),
-    ("Gold", "#d4af37"),
-];
-
 const MAX_HISTORY_TURNS: usize = 10;
-
-#[derive(Clone)]
-struct StudioControls {
-    panel: GtkBox,
-    preview_area: DrawingArea,
-    preview_name: Label,
-    level_badge: Label,
-    xp_label: Label,
-    name_entry: Entry,
-    visible_check: CheckButton,
-    syncing: Rc<Cell<bool>>,
-    sync_buttons: Rc<dyn Fn(&CompanionConfig)>,
-}
 
 #[derive(Clone)]
 pub struct AiBarOverlay {
@@ -61,8 +38,6 @@ pub struct AiBarOverlay {
     stack: Stack,
     tab_chat_btn: Button,
     tab_chats_btn: Button,
-    tab_modes_btn: Button,
-    tab_studio_btn: Button,
     header_badge: Label,
     entry: Entry,
     send_btn: Button,
@@ -85,8 +60,6 @@ pub struct AiBarOverlay {
     ai_config: Rc<RefCell<AiConfig>>,
     companion: CompanionState,
     tasks_widget: TasksWidgetHandle,
-    studio: StudioControls,
-    modes_reload: Rc<dyn Fn()>,
     on_osd: Rc<dyn Fn(OsdKind)>,
     on_language_switched: Rc<dyn Fn()>,
 }
@@ -133,7 +106,7 @@ impl AiBarOverlay {
         card.set_width_request(580);
 
         // ====================================================================
-        // Top Header: Segmented Tab Bar (Chat | Chats | Modes | Studio) + Badge + New
+        // Top Header: Segmented Tab Bar (Chat | Chats) + Badge + Settings gear + New
         // ====================================================================
         let header_row = GtkBox::new(Orientation::Horizontal, 8);
         header_row.set_valign(Align::Center);
@@ -149,16 +122,8 @@ impl AiBarOverlay {
         let tab_chats_btn = Button::with_label("Chats");
         tab_chats_btn.add_css_class("ai-tab-btn");
 
-        let tab_modes_btn = Button::with_label("Modes");
-        tab_modes_btn.add_css_class("ai-tab-btn");
-
-        let tab_studio_btn = Button::with_label("Studio");
-        tab_studio_btn.add_css_class("ai-tab-btn");
-
         tab_bar.append(&tab_chat_btn);
         tab_bar.append(&tab_chats_btn);
-        tab_bar.append(&tab_modes_btn);
-        tab_bar.append(&tab_studio_btn);
 
         let header_badge = Label::new(None);
         header_badge.add_css_class("ai-header-badge");
@@ -170,12 +135,19 @@ impl AiBarOverlay {
         new_chat_btn.add_css_class("ai-new-chat-btn");
         new_chat_btn.set_tooltip_text(Some("Start a fresh conversation"));
 
+        // Sleek gear: opens the standalone Gulf Settings app on the AI page.
+        let settings_btn = Button::with_label("⚙");
+        settings_btn.add_css_class("ai-gear-btn");
+        settings_btn.set_tooltip_text(Some("Open Gulf Settings"));
+        settings_btn.connect_clicked(|_| crate::shelf::open_settings("ai"));
+
         header_row.append(&tab_bar);
         header_row.append(&header_badge);
+        header_row.append(&settings_btn);
         header_row.append(&new_chat_btn);
 
         // ====================================================================
-        // Stack: Page 1 (Chat), Page 2 (Chats), Page 3 (Studio)
+        // Stack: Page 1 (Chat), Page 2 (Chats)
         // ====================================================================
         let stack = Stack::new();
         stack.set_transition_type(StackTransitionType::Crossfade);
@@ -336,16 +308,8 @@ impl AiBarOverlay {
         chats_page.append(&chats_header);
         chats_page.append(&chats_scroll);
 
-        // --- Page 3: Customizable Entry Modes ---
-        let (modes_panel, modes_reload) = build_modes_editor();
-
-        // --- Page 4: Companion Studio ---
-        let studio = build_companion_studio(companion.clone());
-
         stack.add_named(&chat_page, Some("chat"));
         stack.add_named(&chats_page, Some("chats"));
-        stack.add_named(&modes_panel, Some("modes"));
-        stack.add_named(&studio.panel, Some("studio"));
         stack.set_visible_child_name("chat");
 
         card.append(&header_row);
@@ -364,8 +328,6 @@ impl AiBarOverlay {
             stack: stack.clone(),
             tab_chat_btn: tab_chat_btn.clone(),
             tab_chats_btn: tab_chats_btn.clone(),
-            tab_modes_btn: tab_modes_btn.clone(),
-            tab_studio_btn: tab_studio_btn.clone(),
             header_badge,
             entry: entry.clone(),
             send_btn: send_btn.clone(),
@@ -388,8 +350,6 @@ impl AiBarOverlay {
             ai_config,
             companion: companion.clone(),
             tasks_widget,
-            studio: studio.clone(),
-            modes_reload,
             on_osd,
             on_language_switched,
         };
@@ -414,24 +374,12 @@ impl AiBarOverlay {
             }));
         });
 
-        // Keep Studio preview, badge, and placeholder synced when companion changes (including XP/Lv)
+        // Keep badge and placeholder synced when companion.json changes (saved by Gulf Settings or XP/Lv)
         {
             let ov = overlay.clone();
             companion.subscribe(move || {
                 ov.refresh_placeholder();
                 ov.refresh_header_badge();
-                ov.sync_studio_from_config();
-            });
-        }
-
-        // Animate Studio preview gently only while overlay is open on Studio tab
-        {
-            let ov = overlay.clone();
-            glib::timeout_add_local(Duration::from_millis(80), move || {
-                if ov.host.is_open() && ov.stack.visible_child_name().as_deref() == Some("studio") {
-                    ov.studio.preview_area.queue_draw();
-                }
-                glib::ControlFlow::Continue
             });
         }
 
@@ -443,14 +391,6 @@ impl AiBarOverlay {
         {
             let ov = overlay.clone();
             tab_chats_btn.connect_clicked(move |_| ov.switch_tab("chats"));
-        }
-        {
-            let ov = overlay.clone();
-            tab_modes_btn.connect_clicked(move |_| ov.switch_tab("modes"));
-        }
-        {
-            let ov = overlay.clone();
-            tab_studio_btn.connect_clicked(move |_| ov.switch_tab("studio"));
         }
 
         // New Chat buttons (header & Chats tab)
@@ -515,15 +455,6 @@ impl AiBarOverlay {
         self.host.open(move || {
             entry.grab_focus();
         });
-    }
-
-    pub fn open_studio(&self) {
-        self.reload_configs_on_demand();
-        self.switch_tab("studio");
-
-        if !self.host.is_open() {
-            self.host.open(|| {});
-        }
     }
 
     /// Deepin-style AI FollowAlong entry point (`Mod+Shift+A` / `gulf-shell --toggle followalong`).
@@ -658,21 +589,11 @@ impl AiBarOverlay {
         self.stack.set_visible_child_name(tab);
         set_css_flag(&self.tab_chat_btn, "active", tab == "chat");
         set_css_flag(&self.tab_chats_btn, "active", tab == "chats");
-        set_css_flag(&self.tab_modes_btn, "active", tab == "modes");
-        set_css_flag(&self.tab_studio_btn, "active", tab == "studio");
 
         match tab {
             "chats" => {
                 *self.chat_store.borrow_mut() = chat_history::load_chats();
                 self.render_chats_list();
-            }
-            "modes" => {
-                (self.modes_reload)();
-            }
-            "studio" => {
-                self.companion.reload_force();
-                self.sync_studio_from_config();
-                self.studio.preview_area.queue_draw();
             }
             _ => {
                 self.scroll_chat_to_bottom();
@@ -740,7 +661,7 @@ impl AiBarOverlay {
         self.refresh_provider_ui();
 
         self.companion.reload_force();
-        self.sync_studio_from_config();
+        self.refresh_header_badge();
         self.refresh_placeholder();
     }
 
@@ -799,28 +720,6 @@ impl AiBarOverlay {
         config::save_ai_config(&cfg);
         *self.ai_config.borrow_mut() = cfg;
         self.refresh_provider_ui();
-    }
-
-    fn sync_studio_from_config(&self) {
-        let cfg = self.companion.config();
-        self.studio.syncing.set(true);
-        if self.studio.name_entry.text().as_str() != cfg.name.as_str() {
-            self.studio.name_entry.set_text(&cfg.name);
-        }
-        self.studio.preview_name.set_text(&format!(
-            "{} • {}",
-            cfg.display_name(),
-            capitalize(&cfg.education)
-        ));
-        let lvl = cfg.effective_level();
-        self.studio.level_badge.set_text(&format!("Lv. {}", lvl));
-        self.studio
-            .xp_label
-            .set_text(&format!("{}/50 XP", cfg.xp_in_current_level()));
-        self.studio.visible_check.set_active(cfg.visible);
-        (self.studio.sync_buttons)(&cfg);
-        self.studio.syncing.set(false);
-        self.studio.preview_area.queue_draw();
     }
 
     fn show_toast(&self, message: &str, duration_ms: u64) {
@@ -1742,923 +1641,4 @@ fn set_css_flag<W: IsA<gtk::Widget>>(widget: &W, class: &str, active: bool) {
     } else {
         widget.remove_css_class(class);
     }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
-}
-
-fn parse_hex_preview(hex: &str) -> (f64, f64, f64) {
-    let s = hex.trim().trim_start_matches('#');
-    if s.len() == 6 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&s[0..2], 16),
-            u8::from_str_radix(&s[2..4], 16),
-            u8::from_str_radix(&s[4..6], 16),
-        ) {
-            return (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-        }
-    }
-    (0.133, 0.188, 0.235)
-}
-
-fn build_companion_studio(companion: CompanionState) -> StudioControls {
-    let panel = GtkBox::new(Orientation::Horizontal, 14);
-    panel.add_css_class("studio-card");
-
-    let syncing = Rc::new(Cell::new(false));
-
-    // Left Column: Live Avatar Preview + Lv. Badge + XP + Visibility toggle
-    let left_col = GtkBox::new(Orientation::Vertical, 6);
-    left_col.add_css_class("studio-preview-col");
-    left_col.set_valign(Align::Center);
-    left_col.set_halign(Align::Center);
-
-    let init_cfg = companion.config();
-
-    let level_badge = Label::new(Some(&format!("Lv. {}", init_cfg.effective_level())));
-    level_badge.add_css_class("studio-level-badge");
-    level_badge.set_halign(Align::Center);
-
-    let preview_area = DrawingArea::new();
-    preview_area.set_content_width(92);
-    preview_area.set_content_height(102);
-    {
-        let comp_c = companion.clone();
-        preview_area.set_draw_func(move |_, cr, w, h| {
-            let cfg = comp_c.config();
-            let frame = comp_c.anim_frame();
-            companion::draw_companion(cr, w as f64, h as f64, &cfg, frame);
-        });
-    }
-
-    let preview_name = Label::new(Some(&format!(
-        "{} • {}",
-        init_cfg.display_name(),
-        capitalize(&init_cfg.education)
-    )));
-    preview_name.add_css_class("studio-preview-name");
-    preview_name.set_halign(Align::Center);
-
-    let xp_label = Label::new(Some(&format!("{}/50 XP", init_cfg.xp_in_current_level())));
-    xp_label.add_css_class("studio-xp-label");
-    xp_label.set_halign(Align::Center);
-    xp_label.set_tooltip_text(Some("Earn +10 XP completing Tasks and +5 XP using Gulf AI"));
-
-    let visible_check = CheckButton::with_label("Show on Shelf");
-    visible_check.add_css_class("studio-visible-check");
-    visible_check.set_active(init_cfg.visible);
-    visible_check.set_halign(Align::Center);
-    {
-        let comp_c = companion.clone();
-        let sync_c = syncing.clone();
-        visible_check.connect_toggled(move |chk| {
-            if sync_c.get() {
-                return;
-            }
-            let mut cfg = comp_c.config();
-            cfg.visible = chk.is_active();
-            comp_c.set_config(cfg, true);
-        });
-    }
-
-    left_col.append(&level_badge);
-    left_col.append(&preview_area);
-    left_col.append(&preview_name);
-    left_col.append(&xp_label);
-    left_col.append(&visible_check);
-
-    // Right Column: Compact interactive RPG selectors
-    let right_col = GtkBox::new(Orientation::Vertical, 6);
-    right_col.set_hexpand(true);
-
-    // Row 0: Name input
-    let name_row = GtkBox::new(Orientation::Horizontal, 8);
-    name_row.set_valign(Align::Center);
-    let name_lbl = make_studio_label("Name");
-    let name_entry = Entry::new();
-    name_entry.add_css_class("studio-name-entry");
-    name_entry.set_hexpand(true);
-    name_entry.set_text(&init_cfg.name);
-    name_entry.set_placeholder_text(Some("Companion name..."));
-    {
-        let comp_c = companion.clone();
-        let sync_c = syncing.clone();
-        let prev_lbl = preview_name.clone();
-        name_entry.connect_changed(move |e| {
-            if sync_c.get() {
-                return;
-            }
-            let mut cfg = comp_c.config();
-            cfg.name = e.text().to_string();
-            prev_lbl.set_text(&format!(
-                "{} • {}",
-                cfg.display_name(),
-                capitalize(&cfg.education)
-            ));
-            comp_c.set_config(cfg, true);
-        });
-    }
-    name_row.append(&name_lbl);
-    name_row.append(&name_entry);
-    right_col.append(&name_row);
-
-    let mut sync_closures: Vec<Box<dyn Fn(&CompanionConfig)>> = Vec::new();
-
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Skin",
-        &[
-            ("light", "Light"),
-            ("warm", "Warm"),
-            ("tan", "Tan"),
-            ("deep", "Deep"),
-        ],
-        |c| c.skin_tone.as_str(),
-        |c, v| c.skin_tone = v,
-    );
-
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Hair",
-        &[
-            ("modern", "Modern"),
-            ("curly", "Curly"),
-            ("spiky", "Spiky"),
-            ("long", "Long"),
-        ],
-        |c| c.hair_style.as_str(),
-        |c, v| c.hair_style = v,
-    );
-
-    // Hair Color Swatch Row
-    {
-        let color_row = GtkBox::new(Orientation::Horizontal, 4);
-        color_row.set_valign(Align::Center);
-        color_row.append(&make_studio_label("Color"));
-
-        let swatch_box = GtkBox::new(Orientation::Horizontal, 5);
-        let mut swatch_btns: Vec<(String, Button)> = Vec::new();
-
-        for &(name, hex) in HAIR_COLOR_PRESETS {
-            let dot = DrawingArea::new();
-            dot.set_content_width(14);
-            dot.set_content_height(14);
-            let rgb = parse_hex_preview(hex);
-            dot.set_draw_func(move |_, cr, w, h| {
-                let r = (w.min(h) as f64) / 2.0 - 1.0;
-                cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
-                cr.arc(w as f64 / 2.0, h as f64 / 2.0, r, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-            });
-
-            let b = Button::new();
-            b.add_css_class("studio-swatch-btn");
-            b.set_tooltip_text(Some(&format!("{} ({})", name, hex)));
-            b.set_child(Some(&dot));
-            swatch_box.append(&b);
-            swatch_btns.push((hex.to_string(), b));
-        }
-
-        let grp_rc = Rc::new(swatch_btns);
-        for (hex, b) in grp_rc.iter() {
-            let hex_c = hex.clone();
-            let comp_c = companion.clone();
-            let grp = grp_rc.clone();
-            b.connect_clicked(move |_| {
-                let mut cfg = comp_c.config();
-                cfg.hair_color = hex_c.clone();
-                for (h, btn) in grp.iter() {
-                    set_css_flag(btn, "selected", h.eq_ignore_ascii_case(&hex_c));
-                }
-                comp_c.set_config(cfg, true);
-            });
-        }
-
-        {
-            let grp = grp_rc.clone();
-            sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
-                for (h, btn) in grp.iter() {
-                    set_css_flag(
-                        btn,
-                        "selected",
-                        h.eq_ignore_ascii_case(cfg.hair_color.trim()),
-                    );
-                }
-            }));
-        }
-
-        color_row.append(&swatch_box);
-        right_col.append(&color_row);
-    }
-
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Outfit",
-        &[
-            ("hoodie", "Hoodie"),
-            ("thobe", "Thobe"),
-            ("blazer", "Blazer"),
-            ("cyber", "Cyber"),
-        ],
-        |c| c.outfit.as_str(),
-        |c, v| c.outfit = v,
-    );
-
-    // Gear Row with RPG level-gated accessories (Coffee at Lv. 2, Crown at Lv. 3)
-    {
-        let gear_outer = GtkBox::new(Orientation::Horizontal, 4);
-        gear_outer.set_valign(Align::Start);
-        let gear_lbl = make_studio_label("Gear");
-        gear_lbl.set_margin_top(4);
-        gear_outer.append(&gear_lbl);
-
-        let gear_rows = GtkBox::new(Orientation::Vertical, 4);
-        gear_rows.set_hexpand(true);
-
-        let row1 = GtkBox::new(Orientation::Horizontal, 4);
-        let row2 = GtkBox::new(Orientation::Horizontal, 4);
-
-        // (id, base_label, required_level)
-        let gear_specs: &[(&str, &str, u32, bool)] = &[
-            ("none", "None", 1, true),
-            ("glasses", "Glasses", 1, true),
-            ("headphones", "Audio", 1, true),
-            ("visor", "Visor", 1, false),
-            ("coffee", "Coffee", 2, false),
-            ("crown", "Crown", 3, false),
-        ];
-
-        let mut gear_btns: Vec<(String, String, u32, Button)> = Vec::new();
-        for &(val, disp, req_lvl, first_row) in gear_specs {
-            let b = Button::with_label(disp);
-            b.add_css_class("studio-opt-btn");
-            if first_row {
-                row1.append(&b);
-            } else {
-                row2.append(&b);
-            }
-            gear_btns.push((val.to_string(), disp.to_string(), req_lvl, b));
-        }
-
-        let grp_rc = Rc::new(gear_btns);
-        for (val, _disp, req_lvl, b) in grp_rc.iter() {
-            let val_c = val.clone();
-            let req = *req_lvl;
-            let comp_c = companion.clone();
-            let grp = grp_rc.clone();
-            b.connect_clicked(move |_| {
-                let mut cfg = comp_c.config();
-                if cfg.effective_level() < req {
-                    comp_c.say(&format!("Unlocks at Lv. {}!", req));
-                    return;
-                }
-                cfg.accessory = val_c.clone();
-                for (v, _, _, btn) in grp.iter() {
-                    set_css_flag(btn, "selected", v == &val_c);
-                }
-                comp_c.set_config(cfg, true);
-            });
-        }
-
-        {
-            let grp = grp_rc.clone();
-            sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
-                let cur = cfg.accessory.trim().to_ascii_lowercase();
-                let lvl = cfg.effective_level();
-                for (v, disp, req, btn) in grp.iter() {
-                    let unlocked = lvl >= *req;
-                    if unlocked {
-                        btn.set_label(disp);
-                        btn.remove_css_class("studio-opt-locked");
-                        btn.set_tooltip_text(None);
-                    } else {
-                        btn.set_label(&format!("{} 🔒", disp));
-                        btn.add_css_class("studio-opt-locked");
-                        btn.set_tooltip_text(Some(&format!(
-                            "Unlocks at Lv. {} ({} XP)",
-                            req,
-                            (req - 1) * 50
-                        )));
-                    }
-                    set_css_flag(btn, "selected", unlocked && v == &cur);
-                }
-            }));
-        }
-
-        gear_rows.append(&row1);
-        gear_rows.append(&row2);
-        gear_outer.append(&gear_rows);
-        right_col.append(&gear_outer);
-    }
-
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Role",
-        &[
-            ("developer", "Dev"),
-            ("business", "Business"),
-            ("translator", "Translate"),
-            ("general", "General"),
-        ],
-        |c| c.education.as_str(),
-        |c, v| c.education = v,
-    );
-
-    add_option_row(
-        &right_col,
-        &companion,
-        &preview_name,
-        &mut sync_closures,
-        "Tone",
-        &[
-            ("friendly", "Friendly"),
-            ("concise", "Concise"),
-            ("formal", "Formal"),
-        ],
-        |c| c.tone.as_str(),
-        |c, v| c.tone = v,
-    );
-
-    panel.append(&left_col);
-    panel.append(&right_col);
-
-    let sync_buttons: Rc<dyn Fn(&CompanionConfig)> = Rc::new(move |cfg: &CompanionConfig| {
-        for f in &sync_closures {
-            f(cfg);
-        }
-    });
-    sync_buttons(&init_cfg);
-
-    StudioControls {
-        panel,
-        preview_area,
-        preview_name,
-        level_badge,
-        xp_label,
-        name_entry,
-        visible_check,
-        syncing,
-        sync_buttons,
-    }
-}
-
-fn make_studio_label(text: &str) -> Label {
-    let lbl = Label::new(Some(text));
-    lbl.add_css_class("studio-row-label");
-    lbl.set_halign(Align::Start);
-    lbl.set_xalign(0.0);
-    lbl.set_width_chars(6);
-    lbl
-}
-
-#[allow(clippy::too_many_arguments)]
-fn add_option_row<G, S>(
-    container: &GtkBox,
-    companion: &CompanionState,
-    preview_name: &Label,
-    sync_closures: &mut Vec<Box<dyn Fn(&CompanionConfig)>>,
-    label: &str,
-    options: &[(&str, &str)],
-    getter: G,
-    setter: S,
-) where
-    G: Fn(&CompanionConfig) -> &str + 'static,
-    S: Fn(&mut CompanionConfig, String) + 'static,
-{
-    let row = GtkBox::new(Orientation::Horizontal, 4);
-    row.set_valign(Align::Center);
-    row.append(&make_studio_label(label));
-
-    let btn_box = GtkBox::new(Orientation::Horizontal, 4);
-    btn_box.set_hexpand(true);
-    let mut group_btns: Vec<(String, Button)> = Vec::new();
-
-    for &(val, disp) in options {
-        let b = Button::with_label(disp);
-        b.add_css_class("studio-opt-btn");
-        btn_box.append(&b);
-        group_btns.push((val.to_string(), b));
-    }
-
-    let group_rc = Rc::new(group_btns);
-    let setter_rc = Rc::new(setter);
-
-    for (val, b) in group_rc.iter() {
-        let val_c = val.clone();
-        let comp_c = companion.clone();
-        let grp = group_rc.clone();
-        let prev_lbl = preview_name.clone();
-        let set_fn = setter_rc.clone();
-        b.connect_clicked(move |_| {
-            let mut cfg = comp_c.config();
-            set_fn(&mut cfg, val_c.clone());
-            for (v, btn) in grp.iter() {
-                set_css_flag(btn, "selected", v == &val_c);
-            }
-            prev_lbl.set_text(&format!(
-                "{} • {}",
-                cfg.display_name(),
-                capitalize(&cfg.education)
-            ));
-            comp_c.set_config(cfg, true);
-        });
-    }
-
-    let grp = group_rc.clone();
-    sync_closures.push(Box::new(move |cfg: &CompanionConfig| {
-        let cur = getter(cfg).trim().to_ascii_lowercase();
-        for (v, btn) in grp.iter() {
-            set_css_flag(btn, "selected", v == &cur);
-        }
-    }));
-
-    row.append(&btn_box);
-    container.append(&row);
-}
-
-const MODE_EMOJI_PRESETS: &[&str] = &["🌊", "💼", "🌙", "🎮", "📚", "🎨", "⚡", "✨"];
-
-fn build_modes_editor() -> (GtkBox, Rc<dyn Fn()>) {
-    let panel = GtkBox::new(Orientation::Horizontal, 12);
-    panel.add_css_class("modes-card");
-
-    let modes_data = Rc::new(RefCell::new(modes::load_or_seed_modes()));
-    let selected_idx = Rc::new(Cell::new(0usize));
-    let syncing = Rc::new(Cell::new(false));
-
-    // Left column: Mode list + "+ New Mode" button
-    let left_col = GtkBox::new(Orientation::Vertical, 6);
-    left_col.add_css_class("modes-list-col");
-    left_col.set_width_request(168);
-
-    let list_header = GtkBox::new(Orientation::Horizontal, 6);
-    list_header.set_valign(Align::Center);
-
-    let list_title = Label::new(Some("Entry Modes"));
-    list_title.add_css_class("studio-preview-name");
-    list_title.set_halign(Align::Start);
-    list_title.set_hexpand(true);
-
-    let new_mode_btn = Button::with_label("+ New Mode");
-    new_mode_btn.add_css_class("ai-new-chat-btn");
-    new_mode_btn.set_tooltip_text(Some("Create a new pre-login Entry Mode"));
-
-    list_header.append(&list_title);
-
-    let list_box = GtkBox::new(Orientation::Vertical, 4);
-    let list_scroll = ScrolledWindow::new();
-    list_scroll.add_css_class("modes-list-scroll");
-    list_scroll.set_hscrollbar_policy(PolicyType::Never);
-    list_scroll.set_vscrollbar_policy(PolicyType::Automatic);
-    list_scroll.set_min_content_height(215);
-    list_scroll.set_max_content_height(250);
-    list_scroll.set_vexpand(true);
-    list_scroll.set_child(Some(&list_box));
-
-    left_col.append(&list_header);
-    left_col.append(&list_scroll);
-    left_col.append(&new_mode_btn);
-
-    // Right column: Mode Editor form
-    let right_col = GtkBox::new(Orientation::Vertical, 8);
-    right_col.add_css_class("modes-editor-col");
-    right_col.set_hexpand(true);
-
-    // Row 1: Icon + Name
-    let id_row = GtkBox::new(Orientation::Horizontal, 6);
-    id_row.set_valign(Align::Center);
-
-    let icon_lbl = make_studio_label("Icon");
-    let icon_entry = Entry::new();
-    icon_entry.add_css_class("studio-name-entry");
-    icon_entry.add_css_class("modes-icon-entry");
-    icon_entry.set_width_chars(3);
-    icon_entry.set_max_width_chars(4);
-    gtk4::prelude::EntryExt::set_alignment(&icon_entry, 0.5);
-    icon_entry.set_placeholder_text(Some("🌊"));
-
-    let name_entry = Entry::new();
-    name_entry.add_css_class("studio-name-entry");
-    name_entry.set_hexpand(true);
-    name_entry.set_placeholder_text(Some("Mode name (e.g. Work Mode)"));
-
-    id_row.append(&icon_lbl);
-    id_row.append(&icon_entry);
-    id_row.append(&name_entry);
-
-    // Quick emoji presets row
-    let emoji_row = GtkBox::new(Orientation::Horizontal, 4);
-    emoji_row.set_valign(Align::Center);
-    let emoji_spacer = make_studio_label("");
-    emoji_row.append(&emoji_spacer);
-    for &emoji in MODE_EMOJI_PRESETS {
-        let eb = Button::with_label(emoji);
-        eb.add_css_class("modes-emoji-chip");
-        let ie = icon_entry.clone();
-        eb.connect_clicked(move |_| {
-            ie.set_text(emoji);
-        });
-        emoji_row.append(&eb);
-    }
-
-    // Row 2: Startup Apps (comma-separated)
-    let apps_row = GtkBox::new(Orientation::Horizontal, 6);
-    apps_row.set_valign(Align::Center);
-    let apps_lbl = make_studio_label("Apps");
-    let apps_entry = Entry::new();
-    apps_entry.add_css_class("studio-name-entry");
-    apps_entry.set_hexpand(true);
-    apps_entry.set_placeholder_text(Some("brave-browser, foot"));
-    apps_entry.set_tooltip_text(Some("Comma-separated commands to launch on login"));
-    apps_row.append(&apps_lbl);
-    apps_row.append(&apps_entry);
-
-    // Row 3: Do Not Disturb toggle
-    let dnd_row = GtkBox::new(Orientation::Horizontal, 6);
-    dnd_row.set_valign(Align::Center);
-    let dnd_lbl = make_studio_label("DND");
-    let dnd_check = CheckButton::with_label("Enable Do Not Disturb (mako)");
-    dnd_check.add_css_class("studio-visible-check");
-    dnd_row.append(&dnd_lbl);
-    dnd_row.append(&dnd_check);
-
-    // Row 4: Brightness slider (optional)
-    let bright_row = GtkBox::new(Orientation::Horizontal, 6);
-    bright_row.set_valign(Align::Center);
-    let bright_check = CheckButton::with_label("Bright");
-    bright_check.add_css_class("studio-visible-check");
-    bright_check.set_tooltip_text(Some("Optional: set screen brightness on login"));
-
-    let bright_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 5.0);
-    bright_scale.add_css_class("qs-scale");
-    bright_scale.set_draw_value(false);
-    bright_scale.set_hexpand(true);
-    bright_scale.set_value(85.0);
-
-    let bright_val_lbl = Label::new(Some("Off"));
-    bright_val_lbl.add_css_class("qs-value-label");
-    bright_val_lbl.set_width_chars(4);
-    bright_val_lbl.set_xalign(1.0);
-
-    bright_row.append(&bright_check);
-    bright_row.append(&bright_scale);
-    bright_row.append(&bright_val_lbl);
-
-    // Row 5: Focus Timer minutes (0 = off)
-    let timer_row = GtkBox::new(Orientation::Horizontal, 6);
-    timer_row.set_valign(Align::Center);
-    let timer_lbl = make_studio_label("Focus");
-    let timer_spin = SpinButton::with_range(0.0, 180.0, 5.0);
-    timer_spin.add_css_class("modes-spin");
-    timer_spin.set_numeric(true);
-    timer_spin.set_digits(0);
-    let timer_hint = Label::new(Some("min (0 = off)"));
-    timer_hint.add_css_class("ai-history-sub");
-    timer_row.append(&timer_lbl);
-    timer_row.append(&timer_spin);
-    timer_row.append(&timer_hint);
-
-    // Row 6: Delete + Save Mode buttons
-    let action_row = GtkBox::new(Orientation::Horizontal, 8);
-    action_row.set_halign(Align::End);
-    action_row.set_valign(Align::End);
-    action_row.set_vexpand(true);
-
-    let delete_btn = Button::with_label("Delete");
-    delete_btn.add_css_class("modes-delete-btn");
-    delete_btn.set_tooltip_text(Some("Delete selected mode"));
-
-    let save_btn = Button::with_label("Save Mode");
-    save_btn.add_css_class("modes-save-btn");
-    save_btn.set_tooltip_text(Some("Save to modes.json and sync to login screen"));
-
-    action_row.append(&delete_btn);
-    action_row.append(&save_btn);
-
-    right_col.append(&id_row);
-    right_col.append(&emoji_row);
-    right_col.append(&apps_row);
-    right_col.append(&dnd_row);
-    right_col.append(&bright_row);
-    right_col.append(&timer_row);
-    right_col.append(&action_row);
-
-    panel.append(&left_col);
-    panel.append(&right_col);
-
-    // Populate editor fields from currently selected mode
-    let populate_editor: Rc<dyn Fn()> = {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let sync_c = syncing.clone();
-        let icon_e = icon_entry.clone();
-        let name_e = name_entry.clone();
-        let apps_e = apps_entry.clone();
-        let dnd_chk = dnd_check.clone();
-        let br_chk = bright_check.clone();
-        let br_scale = bright_scale.clone();
-        let br_lbl = bright_val_lbl.clone();
-        let tm_spin = timer_spin.clone();
-        let del_btn = delete_btn.clone();
-
-        Rc::new(move || {
-            let (mode_opt, total) = {
-                let list = modes_c.borrow();
-                let len = list.len();
-                let idx = idx_c.get().min(len.saturating_sub(1));
-                idx_c.set(idx);
-                (list.get(idx).cloned(), len)
-            };
-
-            let Some(mode) = mode_opt else {
-                return;
-            };
-
-            sync_c.set(true);
-            icon_e.set_text(&mode.icon);
-            name_e.set_text(&mode.name);
-            apps_e.set_text(&mode.apps.join(", "));
-            dnd_chk.set_active(mode.dnd);
-
-            if let Some(b) = mode.brightness {
-                br_chk.set_active(true);
-                br_scale.set_sensitive(true);
-                br_scale.set_value(b.clamp(10, 100) as f64);
-                br_lbl.set_text(&format!("{}%", b.clamp(10, 100)));
-            } else {
-                br_chk.set_active(false);
-                br_scale.set_sensitive(false);
-                br_lbl.set_text("Off");
-            }
-
-            tm_spin.set_value(mode.focus_timer_mins as f64);
-            del_btn.set_sensitive(total > 1);
-            sync_c.set(false);
-        })
-    };
-
-    // Brightness toggle + slider live label updates
-    {
-        let sync_c = syncing.clone();
-        let br_scale = bright_scale.clone();
-        let br_lbl = bright_val_lbl.clone();
-        bright_check.connect_toggled(move |chk| {
-            if sync_c.get() {
-                return;
-            }
-            let enabled = chk.is_active();
-            br_scale.set_sensitive(enabled);
-            if enabled {
-                let val = br_scale.value().round().clamp(10.0, 100.0) as u32;
-                br_lbl.set_text(&format!("{}%", val));
-            } else {
-                br_lbl.set_text("Off");
-            }
-        });
-    }
-    {
-        let sync_c = syncing.clone();
-        let br_chk = bright_check.clone();
-        let br_lbl = bright_val_lbl.clone();
-        bright_scale.connect_value_changed(move |scale| {
-            if sync_c.get() || !br_chk.is_active() {
-                return;
-            }
-            let val = scale.value().round().clamp(10.0, 100.0) as u32;
-            br_lbl.set_text(&format!("{}%", val));
-        });
-    }
-
-    // Render left-hand modes list (using a Rc<RefCell<Option<Rc<dyn Fn()>>>> to allow self-refresh)
-    let render_list_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let render_list: Rc<dyn Fn()> = {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let lb = list_box.clone();
-        let pop = populate_editor.clone();
-        let slot_c = render_list_slot.clone();
-
-        Rc::new(move || {
-            while let Some(child) = lb.first_child() {
-                lb.remove(&child);
-            }
-
-            let items: Vec<(usize, String, String)> = {
-                let list = modes_c.borrow();
-                list.iter()
-                    .enumerate()
-                    .map(|(i, m)| (i, m.icon.clone(), m.name.clone()))
-                    .collect()
-            };
-            let active_idx = idx_c.get().min(items.len().saturating_sub(1));
-
-            for (i, icon, name) in items {
-                let row = GtkBox::new(Orientation::Horizontal, 6);
-                row.set_valign(Align::Center);
-
-                let ic_lbl = Label::new(Some(if icon.trim().is_empty() {
-                    "🌊"
-                } else {
-                    icon.trim()
-                }));
-                let nm_lbl = Label::new(Some(&name));
-                nm_lbl.set_halign(Align::Start);
-                nm_lbl.set_xalign(0.0);
-                nm_lbl.set_hexpand(true);
-                nm_lbl.set_ellipsize(pango::EllipsizeMode::End);
-
-                row.append(&ic_lbl);
-                row.append(&nm_lbl);
-
-                let btn = Button::new();
-                btn.add_css_class("mode-list-btn");
-                if i == active_idx {
-                    btn.add_css_class("active");
-                }
-                btn.set_child(Some(&row));
-
-                let idx_inner = idx_c.clone();
-                let pop_inner = pop.clone();
-                let slot_inner = slot_c.clone();
-                btn.connect_clicked(move |_| {
-                    idx_inner.set(i);
-                    pop_inner();
-                    if let Some(ref refresh) = *slot_inner.borrow() {
-                        refresh();
-                    }
-                });
-
-                lb.append(&btn);
-            }
-        })
-    };
-    *render_list_slot.borrow_mut() = Some(render_list.clone());
-
-    // "+ New Mode" button
-    {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let render_c = render_list.clone();
-        let pop_c = populate_editor.clone();
-        let name_e = name_entry.clone();
-        new_mode_btn.connect_clicked(move |_| {
-            let snapshot = {
-                let mut list = modes_c.borrow_mut();
-                let id = modes::slugify_mode_id("Custom Mode", &list, None);
-                list.push(EntryMode {
-                    id,
-                    name: "Custom Mode".to_string(),
-                    icon: "✨".to_string(),
-                    apps: Vec::new(),
-                    dnd: false,
-                    brightness: None,
-                    focus_timer_mins: 0,
-                });
-                idx_c.set(list.len() - 1);
-                list.clone()
-            };
-            modes::save_modes(&snapshot);
-            render_c();
-            pop_c();
-            name_e.grab_focus();
-            name_e.select_region(0, -1);
-        });
-    }
-
-    // "Save Mode" button
-    {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let icon_e = icon_entry.clone();
-        let name_e = name_entry.clone();
-        let apps_e = apps_entry.clone();
-        let dnd_chk = dnd_check.clone();
-        let br_chk = bright_check.clone();
-        let br_scale = bright_scale.clone();
-        let tm_spin = timer_spin.clone();
-        let render_c = render_list.clone();
-        let pop_c = populate_editor.clone();
-        save_btn.connect_clicked(move |btn| {
-            let raw_name = name_e.text().trim().to_string();
-            let name = if raw_name.is_empty() {
-                "Unnamed Mode".to_string()
-            } else {
-                raw_name
-            };
-            let raw_icon = icon_e.text().trim().to_string();
-            let icon = if raw_icon.is_empty() {
-                "🌊".to_string()
-            } else {
-                raw_icon
-            };
-            let apps: Vec<String> = apps_e
-                .text()
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let dnd = dnd_chk.is_active();
-            let brightness = if br_chk.is_active() {
-                Some(br_scale.value().round().clamp(10.0, 100.0) as u8)
-            } else {
-                None
-            };
-            let focus_timer_mins = tm_spin.value().round().clamp(0.0, 180.0) as u32;
-
-            let snapshot = {
-                let mut list = modes_c.borrow_mut();
-                let idx = idx_c.get();
-                if idx < list.len() {
-                    let cur_id = list[idx].id.clone();
-                    let next_id = if cur_id.is_empty() || cur_id.starts_with("custom-mode") {
-                        modes::slugify_mode_id(&name, &list, Some(idx))
-                    } else {
-                        cur_id
-                    };
-                    list[idx] = EntryMode {
-                        id: next_id,
-                        name,
-                        icon,
-                        apps,
-                        dnd,
-                        brightness,
-                        focus_timer_mins,
-                    };
-                }
-                list.clone()
-            };
-
-            modes::save_modes(&snapshot);
-            render_c();
-            pop_c();
-
-            btn.set_label("Saved ✓");
-            let btn_c = btn.clone();
-            glib::timeout_add_local_once(Duration::from_millis(1400), move || {
-                btn_c.set_label("Save Mode");
-            });
-        });
-    }
-
-    // "Delete" button
-    {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let render_c = render_list.clone();
-        let pop_c = populate_editor.clone();
-        delete_btn.connect_clicked(move |_| {
-            let snapshot = {
-                let mut list = modes_c.borrow_mut();
-                if list.len() <= 1 {
-                    return;
-                }
-                let idx = idx_c.get().min(list.len() - 1);
-                list.remove(idx);
-                if idx >= list.len() {
-                    idx_c.set(list.len().saturating_sub(1));
-                }
-                list.clone()
-            };
-            modes::save_modes(&snapshot);
-            render_c();
-            pop_c();
-        });
-    }
-
-    render_list();
-    populate_editor();
-
-    let reload_fn: Rc<dyn Fn()> = {
-        let modes_c = modes_data.clone();
-        let idx_c = selected_idx.clone();
-        let render_c = render_list.clone();
-        let pop_c = populate_editor.clone();
-        Rc::new(move || {
-            let fresh = modes::load_or_seed_modes();
-            let clamped = idx_c.get().min(fresh.len().saturating_sub(1));
-            idx_c.set(clamped);
-            *modes_c.borrow_mut() = fresh;
-            render_c();
-            pop_c();
-        })
-    };
-
-    (panel, reload_fn)
 }

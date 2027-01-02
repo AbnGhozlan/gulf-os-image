@@ -13,50 +13,41 @@ pub const STYLE_CSS: &str = r#"
     font-weight: 500;
 }
 
-window.settings-window,
-window.modal-window {
-    background-image: linear-gradient(145deg, #eef6f9 0%, #f4f8fb 52%, #e8f3f0 100%);
-    background-color: #f0f6f8;
-    color: #0b1930;
-}
-
-tooltip {
-    background-color: rgba(11, 25, 48, 0.95);
+window.settings-window {
+    background-color: transparent;
     background-image: none;
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 10px;
-    box-shadow: 0 6px 18px rgba(6, 13, 25, 0.22);
+    color: #0f172a;
 }
 
-tooltip label {
-    color: #f8fafc;
-    font-size: 12px;
-    padding: 4px 8px;
+window.modal-window {
+    background-color: #f1f6f9;
+    background-image: none;
+    color: #0f172a;
+}
+
+/* Outer frosted-glass container (window itself stays transparent). */
+.glass-root {
+    background-color: rgba(236, 243, 246, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 12px;
 }
 
 /* ── Root 2-Pane Layout ─────────────────────────────────────────────── */
 
 .sidebar-pane {
-    background-color: rgba(242, 248, 251, 0.84);
-    border-right: 1px solid rgba(11, 25, 48, 0.08);
+    background-color: rgba(228, 237, 241, 0.56);
+    border-right: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 12px 0 0 12px;
 }
 
 .content-pane {
-    background-color: rgba(250, 252, 253, 0.62);
+    background-color: transparent;
 }
 
 .app-title {
     font-size: 17px;
     font-weight: 700;
-    color: #0b1930;
-}
-
-.app-subtitle {
-    font-size: 11px;
-    font-weight: 600;
-    color: #0f766e;
-    letter-spacing: 0.4px;
+    color: #0f172a;
 }
 
 /* ── Smart Search Entry ─────────────────────────────────────────────── */
@@ -65,7 +56,7 @@ entry.sidebar-search,
 entry.field-entry {
     background-color: rgba(255, 255, 255, 0.92);
     background-image: none;
-    color: #0b1930;
+    color: #0f172a;
     border: 1px solid rgba(11, 25, 48, 0.14);
     border-radius: 10px;
     padding: 6px 10px;
@@ -81,7 +72,7 @@ entry.field-entry:focus-within {
 
 entry.sidebar-search placeholder,
 entry.field-entry placeholder {
-    color: rgba(24, 38, 47, 0.50);
+    color: #334155;
 }
 
 entry.icon-entry {
@@ -93,7 +84,7 @@ entry.icon-entry {
 textview.snippet-textview,
 textview.snippet-textview text {
     background-color: rgba(255, 255, 255, 0.92);
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .textview-frame {
@@ -113,7 +104,7 @@ textview.snippet-textview text {
     font-size: 10.5px;
     font-weight: 700;
     letter-spacing: 0.8px;
-    color: rgba(11, 25, 48, 0.48);
+    color: #334155;
     padding: 10px 10px 3px 10px;
 }
 
@@ -123,7 +114,7 @@ button.nav-item {
     box-shadow: none;
     border: 1px solid transparent;
     border-radius: 10px;
-    color: #18262f;
+    color: #0f172a;
     padding: 8px 10px;
     min-height: 34px;
     font-size: 12.8px;
@@ -135,7 +126,7 @@ button.nav-item:hover {
     background-image: none;
     box-shadow: none;
     border-color: rgba(16, 185, 129, 0.22);
-    color: #0b1930;
+    color: #0f172a;
 }
 
 button.nav-item.active {
@@ -143,7 +134,7 @@ button.nav-item.active {
     background-image: none;
     box-shadow: none;
     border-color: rgba(16, 185, 129, 0.50);
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .nav-icon {
@@ -159,36 +150,51 @@ button.nav-item.active {
 
 .nav-empty-hint {
     font-size: 12px;
-    color: rgba(11, 25, 48, 0.54);
+    color: #334155;
     padding: 10px 8px;
 }
 
-/* ── Live Quick Guide (Bottom of Left Sidebar) ──────────────────────── */
+/* ── Quick Guide (collapsible, bottom of left sidebar) ─────────────── */
 
 .quick-guide-card {
-    background-color: rgba(255, 255, 255, 0.86);
-    border: 1px solid rgba(16, 185, 129, 0.28);
+    background-color: rgba(255, 255, 255, 0.50);
+    border: 1px solid rgba(255, 255, 255, 0.55);
     border-radius: 14px;
     padding: 10px 12px;
-}
-
-.quick-guide-header {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.7px;
-    color: #0f766e;
 }
 
 .quick-guide-title {
     font-size: 12.5px;
     font-weight: 700;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .quick-guide-body {
     font-size: 11.5px;
     font-weight: 500;
-    color: rgba(24, 38, 47, 0.82);
+    color: #334155;
+}
+
+button.guide-toggle {
+    background-color: rgba(255, 255, 255, 0.50);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 999px;
+    color: #0f172a;
+    padding: 5px 12px;
+    min-height: 28px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+button.guide-toggle:hover,
+button.guide-toggle.open {
+    background-color: rgba(16, 185, 129, 0.18);
+    background-image: none;
+    box-shadow: none;
+    border-color: rgba(16, 185, 129, 0.50);
+    color: #0f172a;
 }
 
 /* ── Page Headers & Frosted Cards ───────────────────────────────────── */
@@ -196,40 +202,40 @@ button.nav-item.active {
 .page-title {
     font-size: 21px;
     font-weight: 700;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .page-subtitle {
     font-size: 12.5px;
     font-weight: 500;
-    color: rgba(24, 38, 47, 0.68);
+    color: #334155;
 }
 
 .section-card {
-    background-color: rgba(248, 252, 253, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.96);
+    background-color: rgba(255, 255, 255, 0.50);
+    border: 1px solid rgba(255, 255, 255, 0.55);
     border-radius: 16px;
     padding: 14px 16px;
-    box-shadow: 0 4px 14px rgba(11, 25, 48, 0.06);
+    box-shadow: none;
 }
 
 .section-title {
     font-size: 13.5px;
     font-weight: 700;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .section-subtitle {
     font-size: 11.8px;
-    color: rgba(24, 38, 47, 0.65);
+    color: #334155;
 }
 
 .mode-card,
 .snippet-card,
 .deploy-card,
 .net-row {
-    background-color: rgba(255, 255, 255, 0.82);
-    border: 1px solid rgba(11, 25, 48, 0.09);
+    background-color: rgba(255, 255, 255, 0.50);
+    border: 1px solid rgba(255, 255, 255, 0.55);
     border-radius: 13px;
     padding: 12px 14px;
 }
@@ -242,15 +248,15 @@ button.nav-item.active {
 }
 
 .net-summary-card {
-    background-color: rgba(255, 255, 255, 0.90);
+    background-color: rgba(255, 255, 255, 0.50);
     border: 1px solid rgba(16, 185, 129, 0.30);
     border-radius: 14px;
     padding: 14px 16px;
 }
 
 .about-tile {
-    background-color: rgba(255, 255, 255, 0.82);
-    border: 1px solid rgba(11, 25, 48, 0.08);
+    background-color: rgba(255, 255, 255, 0.50);
+    border: 1px solid rgba(255, 255, 255, 0.55);
     border-radius: 11px;
     padding: 10px 12px;
 }
@@ -259,13 +265,13 @@ button.nav-item.active {
     font-size: 10.5px;
     font-weight: 700;
     letter-spacing: 0.5px;
-    color: rgba(11, 25, 48, 0.55);
+    color: #334155;
 }
 
 .about-val {
     font-size: 13px;
     font-weight: 700;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .row-divider {
@@ -288,52 +294,46 @@ button.nav-item.active {
 .setting-title {
     font-size: 13px;
     font-weight: 600;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .setting-subtitle {
     font-size: 11.5px;
     font-weight: 500;
-    color: rgba(24, 38, 47, 0.66);
+    color: #334155;
 }
 
 .muted-label {
     font-size: 11.8px;
-    color: rgba(24, 38, 47, 0.64);
+    color: #334155;
 }
 
 .mono-label {
     font-family: monospace;
     font-size: 11.5px;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .field-label {
     font-size: 11.5px;
     font-weight: 700;
-    color: rgba(11, 25, 48, 0.76);
+    color: #334155;
 }
 
-/* ── Status Badges (Live / Safe / Reboot) ───────────────────────────── */
+/* ── Warning Badge (Reboot only) ─────────────────────────────────────── */
 
 .status-badge {
     font-size: 10px;
     font-weight: 700;
     border-radius: 999px;
-    padding: 2px 7px;
+    padding: 1px 7px;
     letter-spacing: 0.3px;
 }
 
-.badge-live {
-    background-color: rgba(16, 185, 129, 0.16);
+.active-tag {
+    font-size: 11px;
+    font-weight: 700;
     color: #0f766e;
-    border: 1px solid rgba(16, 185, 129, 0.40);
-}
-
-.badge-safe {
-    background-color: rgba(212, 175, 55, 0.16);
-    color: #7c5c06;
-    border: 1px solid rgba(212, 175, 55, 0.45);
 }
 
 .badge-reboot {
@@ -358,7 +358,7 @@ button.action-btn {
     background-color: #ffffff;
     background-image: none;
     box-shadow: none;
-    color: #0b1930;
+    color: #0f172a;
     border: 1px solid rgba(11, 25, 48, 0.16);
     border-radius: 10px;
     padding: 6px 14px;
@@ -372,7 +372,7 @@ button.action-btn:hover {
     background-image: none;
     box-shadow: none;
     border-color: #10b981;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 button.action-btn:disabled {
@@ -444,7 +444,7 @@ button.pill-btn {
     background-color: rgba(255, 255, 255, 0.88);
     background-image: none;
     box-shadow: none;
-    color: #18262f;
+    color: #0f172a;
     border: 1px solid rgba(11, 25, 48, 0.14);
     border-radius: 999px;
     padding: 5px 12px;
@@ -458,7 +458,7 @@ button.pill-btn:hover {
     background-image: none;
     box-shadow: none;
     border-color: rgba(16, 185, 129, 0.50);
-    color: #0b1930;
+    color: #0f172a;
 }
 
 button.pill-btn.selected {
@@ -481,7 +481,7 @@ button.eye-btn {
     background-color: rgba(255, 255, 255, 0.90);
     background-image: none;
     box-shadow: none;
-    color: #0b1930;
+    color: #0f172a;
     border: 1px solid rgba(11, 25, 48, 0.14);
     border-radius: 10px;
     padding: 4px 10px;
@@ -528,7 +528,7 @@ button.provider-card {
     background-color: rgba(255, 255, 255, 0.88);
     background-image: none;
     box-shadow: none;
-    color: #0b1930;
+    color: #0f172a;
     border: 1.5px solid rgba(11, 25, 48, 0.12);
     border-radius: 14px;
     padding: 12px 14px;
@@ -603,7 +603,7 @@ scale slider {
 .studio-name-tag {
     font-size: 15px;
     font-weight: 700;
-    color: #0b1930;
+    color: #0f172a;
 }
 
 .studio-xp-pill {
@@ -656,7 +656,7 @@ scale slider {
 
 .snippet-preview {
     font-size: 12px;
-    color: rgba(24, 38, 47, 0.78);
+    color: #334155;
 }
 
 scrollbar slider {

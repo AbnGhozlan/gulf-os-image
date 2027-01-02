@@ -95,45 +95,6 @@ pub fn sync_greeter_modes(modes: &[EntryMode]) {
     }
 }
 
-pub fn slugify_mode_id(name: &str, existing: &[EntryMode], skip_idx: Option<usize>) -> String {
-    let mut base = String::new();
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            base.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !base.is_empty() {
-            base.push('-');
-            prev_dash = true;
-        }
-    }
-    let base = base.trim_matches('-').to_string();
-    let base = if base.is_empty() {
-        "mode".to_string()
-    } else {
-        base
-    };
-
-    let is_taken = |candidate: &str| {
-        existing
-            .iter()
-            .enumerate()
-            .any(|(i, m)| Some(i) != skip_idx && m.id.eq_ignore_ascii_case(candidate))
-    };
-
-    if !is_taken(&base) {
-        return base;
-    }
-
-    for n in 2..=999 {
-        let candidate = format!("{}-{}", base, n);
-        if !is_taken(&candidate) {
-            return candidate;
-        }
-    }
-    format!("{}-custom", base)
-}
-
 /// Reads and consumes a greeter handoff temp file in `/tmp`.
 /// Attempts `remove_file` first; if `/tmp`'s sticky bit prevents unlinking a file owned by `greetd`,
 /// truncates the world-writable file in place (without `O_CREAT`) so it is never re-consumed.

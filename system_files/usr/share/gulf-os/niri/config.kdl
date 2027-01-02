@@ -26,6 +26,13 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c e8f2f5" "timeou
 
 // Input configuration (English + Arabic toggle via Alt+Shift)
 input {
+    // Touchpad: tap-to-click and smooth two-finger scrolling (Gulf Settings, Gulf AI, browsers)
+    touchpad {
+        tap
+        dwt
+        scroll-method "two-finger"
+    }
+
     keyboard {
         xkb {
             layout "us,ara"
@@ -95,6 +102,15 @@ window-rule {
 // Frosted Liquid Glass blur for semi-transparent Foot terminal
 window-rule {
     match app-id="^foot$"
+    draw-border-with-background false
+    background-effect {
+        blur true
+    }
+}
+
+// Frosted Liquid Glass blur for translucent Gulf Settings (CSS handles alpha; no window opacity)
+window-rule {
+    match app-id="^gulf-settings$"
     draw-border-with-background false
     background-effect {
         blur true

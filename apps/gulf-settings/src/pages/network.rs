@@ -1,13 +1,14 @@
 use crate::state;
 use crate::widgets::{
+    make_page_scroll,
     make_divider, make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide,
-    SettingRow, StatusBadge,
+    SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry, Label, Orientation,
-    PolicyType, ScrolledWindow, Switch, Window,
+    ScrolledWindow, Switch, Window,
 };
 use qrcode::{Color, QrCode};
 use std::cell::Cell;
@@ -568,18 +569,14 @@ fn show_connect_dialog<F>(
 }
 
 pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
-    let scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
+    let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
     body.set_margin_top(20);
     body.set_margin_bottom(24);
     body.set_margin_start(22);
     body.set_margin_end(22);
+    body.set_hexpand(true);
 
     body.append(&make_page_header(
         "Network & Bluetooth",
@@ -619,7 +616,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         "Show Wi-Fi QR",
         "Show Wi-Fi QR Code",
         "Reads your active Wi-Fi SSID & passphrase from NetworkManager and draws a scannable QR code.\nGracefully falls back on wired Ethernet or VMs.",
-        Some(StatusBadge::Safe),
+        None,
         "primary-btn",
     );
 
@@ -640,8 +637,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             guide,
             "Wi-Fi Radio",
             "Turn wireless networking on or off via NetworkManager.",
-            "Runs `nmcli radio wifi on/off` immediately with no reboot.\nUnavailable if your system has no Wi-Fi adapter.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &wifi_sw,
         )
         .widget(),
@@ -659,8 +656,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Scan",
         "Scan Wi-Fi Networks",
-        "Searches for nearby Wi-Fi access points in the background without freezing the window.\nClick Connect next to any network to join.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "action-btn",
     );
     scan_hdr.append(&scan_lbl);
@@ -694,8 +691,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             guide,
             "Bluetooth Power",
             "Enable or disable the Bluetooth controller.",
-            "Runs `bluetoothctl power on/off` immediately.\nAutomatically disabled when no Bluetooth hardware is detected.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &bt_sw,
         )
         .widget(),
@@ -930,8 +927,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
                             if net.in_use {
                                 let conn_lbl = Label::new(Some("Active"));
-                                conn_lbl.add_css_class("status-badge");
-                                conn_lbl.add_css_class("badge-live");
+                                conn_lbl.add_css_class("active-tag");
                                 row.append(&conn_lbl);
                             } else {
                                 let c_btn = HelpActionButton::new(
@@ -939,7 +935,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
                                     "Connect",
                                     &format!("Connect to {}", net.ssid),
                                     "Opens a quick password prompt and joins this Wi-Fi network via NetworkManager.\nApplies live.",
-                                    Some(StatusBadge::Live),
+                                    None,
                                     "action-btn",
                                 );
                                 let net_clone = net.clone();

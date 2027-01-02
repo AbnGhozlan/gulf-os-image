@@ -1,23 +1,19 @@
 use crate::state::{self, AiConfig};
 use crate::widgets::{
+    make_page_scroll,
     make_divider, make_page_header, make_section_card, set_css_flag, show_confirm_dialog,
-    show_toast, HelpActionButton, QuickGuide, SettingRow, StatusBadge,
+    show_toast, HelpActionButton, QuickGuide, SettingRow,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType,
+    Align, ApplicationWindow, Box as GtkBox, Button, Entry, Label, Orientation,
     ScrolledWindow, Switch,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-fn make_secret_row(
-    entry: &Entry,
-    guide: &QuickGuide,
-    title: &str,
-    placeholder: &str,
-) -> GtkBox {
+fn make_secret_row(entry: &Entry, placeholder: &str) -> GtkBox {
     let wrap = GtkBox::new(Orientation::Horizontal, 6);
     wrap.set_hexpand(true);
     wrap.set_halign(Align::End);
@@ -30,12 +26,6 @@ fn make_secret_row(
 
     let eye_btn = Button::with_label("👁");
     eye_btn.add_css_class("eye-btn");
-    guide.attach_hover(
-        &eye_btn,
-        &format!("Reveal {}", title),
-        "Temporarily shows or hides the typed API key so you can verify it safely.\nNothing is changed on disk.",
-        Some(StatusBadge::Safe),
-    );
 
     let entry_c = entry.clone();
     let eye_c = eye_btn.clone();
@@ -53,18 +43,14 @@ fn make_secret_row(
 }
 
 pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWindow {
-    let scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
+    let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
     body.set_margin_top(20);
     body.set_margin_bottom(24);
     body.set_margin_start(22);
     body.set_margin_end(22);
+    body.set_hexpand(true);
 
     body.append(&make_page_header(
         "AI & Providers",
@@ -117,7 +103,6 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         &online_btn,
         "Gulf AI Online",
         "Uses cloud models for fast, accurate answers with zero local RAM overhead.\nApplies right after saving.",
-        Some(StatusBadge::Live),
     );
 
     // Offline card button
@@ -154,18 +139,14 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
             &offline_btn,
             "Gulf AI Offline",
             "Runs models locally through Ollama so prompts never leave your computer.\nSpawns on demand and applies after saving.",
-            Some(StatusBadge::Live),
-        );
+    );
     } else {
         offline_btn.set_sensitive(false);
         guide.attach_hover(
             &offline_btn,
             "Gulf AI Offline (Locked)",
             "Requires ≥8 GB RAM to keep the desktop smooth and responsive.\nUse Gulf AI Online on this system.",
-            Some(StatusBadge::Safe),
-        );
-        // Ensure GTK tooltip directly shows the exact requested lock message.
-        offline_btn.set_tooltip_text(Some("Requires ≥8 GB RAM"));
+    );
     }
 
     let is_offline_init = selected_provider.borrow().as_str() == "ollama";
@@ -183,8 +164,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Prefer Groq for Gulf AI Online",
         "Route online chats to Groq instead of Gemini when both keys are set.",
-        "Uses your optional Groq API key for ultra-fast responses while staying in Gulf AI Online.\nApplies immediately after saving.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         &prefer_groq_switch,
     );
     prov_card.append(&make_divider());
@@ -200,13 +181,13 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
 
     let gemini_key_entry = Entry::new();
     gemini_key_entry.set_text(&initial.gemini_api_key);
-    let gemini_key_ctrl = make_secret_row(&gemini_key_entry, guide, "Gemini Key", "AIza...");
+    let gemini_key_ctrl = make_secret_row(&gemini_key_entry, "AIza...");
     let gemini_key_row = SettingRow::new(
         guide,
         "Gemini API Key",
         "Primary key for Gulf AI Online (Google AI Studio).",
-        "Stored only in your user folder with no background daemon.\nChanges take effect on your next Gulf AI message after saving.",
-        Some(StatusBadge::Safe),
+        "",
+        None,
         &gemini_key_ctrl,
     );
 
@@ -219,20 +200,20 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Gemini Model",
         "Model identifier used for online Gemini requests.",
-        "Default is gemini-2.5-flash for crisp speed and quality.\nApplies live on the next request after saving.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         &gemini_model_entry,
     );
 
     let groq_key_entry = Entry::new();
     groq_key_entry.set_text(&initial.groq_api_key);
-    let groq_key_ctrl = make_secret_row(&groq_key_entry, guide, "Groq Key", "gsk_... (optional)");
+    let groq_key_ctrl = make_secret_row(&groq_key_entry, "gsk_... (optional)");
     let groq_key_row = SettingRow::new(
         guide,
         "Groq API Key (Optional)",
         "Optional backup or fast-inference key for Gulf AI Online.",
-        "Leave blank if you only use Gemini. Stored only on your device.\nApplies on your next chat after saving.",
-        Some(StatusBadge::Safe),
+        "",
+        None,
         &groq_key_ctrl,
     );
 
@@ -245,8 +226,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Groq Model",
         "Model used when Groq is active for Gulf AI Online.",
-        "Default is llama-3.3-70b-versatile for strong multilingual replies.\nApplies on your next request after saving.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         &groq_model_entry,
     );
 
@@ -275,8 +256,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Ollama Server URL",
         "Local HTTP endpoint for on-device inference.",
-        "Usually http://127.0.0.1:11434 on the same machine.\nLocked automatically on systems below 8 GB RAM.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         &ollama_url_entry,
     );
 
@@ -290,8 +271,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Ollama Model",
         "Local model tag installed in your Ollama instance.",
-        "Smaller quantized models like qwen2.5:3b keep memory usage light.\nApplies immediately after saving.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         &ollama_model_entry,
     );
 
@@ -312,8 +293,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Smart Clipboard Bubbles",
         "Offer quick AI actions when you copy errors, JSON, or long links.",
-        "Detection runs locally with lightweight heuristics and never sends data unless you click.\nSaves to ai.json and applies live.",
-        Some(StatusBadge::Live),
+        "Detection runs locally with lightweight heuristics and never sends data unless you click.\nSaves to ai.json and applies right away.",
+        None,
         &smart_clip_switch,
     );
 
@@ -323,8 +304,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "AI FollowAlong",
         "Show Translate, Summarize, Explain, and Rewrite pill near selections.",
-        "Only reads the highlighted text when you tap one of the quick actions.\nSaves to ai.json and applies live.",
-        Some(StatusBadge::Live),
+        "Only reads the highlighted text when you tap one of the quick actions.\nSaves to ai.json and applies right away.",
+        None,
         &follow_along_switch,
     );
 
@@ -333,7 +314,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         "Clear Chat History",
         "Clear Chat History",
         "Removes all saved Gulf AI conversation threads from ~/.config/gulf-os/chats.json.\nAsks for confirmation first and cannot be undone.",
-        Some(StatusBadge::Safe),
+        None,
         "danger-btn",
     );
     let clear_row = SettingRow::new(
@@ -341,7 +322,7 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         "Chat History",
         "Delete saved local conversation threads from disk.",
         "Clears ~/.config/gulf-os/chats.json without touching your API keys or companion.\nAsks for confirmation before erasing.",
-        Some(StatusBadge::Safe),
+        None,
         clear_btn.button(),
     );
 
@@ -427,8 +408,8 @@ pub fn build_page(parent: &ApplicationWindow, guide: &QuickGuide) -> ScrolledWin
         guide,
         "Save AI Settings",
         "Save AI Settings",
-        "Writes your provider choice, keys, models, and privacy toggles to ~/.config/gulf-os/ai.json.\nApplies live to Gulf AI without rebooting.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "primary-btn",
     );
 

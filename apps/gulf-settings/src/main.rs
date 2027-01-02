@@ -28,16 +28,16 @@ fn parse_cli_args() -> CliResult {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!("Gulf Settings — Gulf OS Control Center");
-            println!("Usage: gulf-settings [--tab <ai|studio|modes|clipboard|network|system>]");
+            println!("Usage: gulf-settings [--tab <ai|studio|modes|clipboard|network|system|timemachine>]");
             return CliResult::Exit(ExitCode::SUCCESS);
         } else if arg == "--tab" {
             let Some(val) = args.next() else {
-                eprintln!("gulf-settings: --tab requires a value (ai|studio|modes|clipboard|network|system)");
+                eprintln!("gulf-settings: --tab requires a value (ai|studio|modes|clipboard|network|system|timemachine)");
                 return CliResult::Exit(ExitCode::FAILURE);
             };
             let Some(page) = PageId::parse(&val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system)",
+                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system|timemachine)",
                     val
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
@@ -46,7 +46,7 @@ fn parse_cli_args() -> CliResult {
         } else if let Some(val) = arg.strip_prefix("--tab=") {
             let Some(page) = PageId::parse(val) else {
                 eprintln!(
-                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system)",
+                    "gulf-settings: unknown tab '{}' (expected: ai|studio|modes|clipboard|network|system|timemachine)",
                     val
                 );
                 return CliResult::Exit(ExitCode::FAILURE);
@@ -67,20 +67,23 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     let win = ApplicationWindow::builder()
         .application(app)
         .title("Gulf Settings")
-        .default_width(960)
+        .default_width(980)
         .default_height(650)
         .build();
     win.set_size_request(760, 520);
     win.add_css_class("settings-window");
+    win.set_icon_name(Some("gulf-settings"));
 
+    // Outer frosted-glass container; the window itself stays transparent.
     let root = GtkBox::new(Orientation::Horizontal, 0);
+    root.add_css_class("glass-root");
     root.set_hexpand(true);
     root.set_vexpand(true);
 
     // ── Left Translucent Sidebar (~250px) ────────────────────────────────────
     let sidebar = GtkBox::new(Orientation::Vertical, 10);
     sidebar.add_css_class("sidebar-pane");
-    sidebar.set_size_request(250, -1);
+    sidebar.set_size_request(236, -1);
     sidebar.set_hexpand(false);
     sidebar.set_vexpand(true);
     sidebar.set_margin_top(0);
@@ -96,13 +99,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     app_title.set_halign(Align::Start);
     app_title.set_xalign(0.0);
 
-    let app_sub = Label::new(Some("GULF OS CONTROL CENTER"));
-    app_sub.add_css_class("app-subtitle");
-    app_sub.set_halign(Align::Start);
-    app_sub.set_xalign(0.0);
-
     brand_box.append(&app_title);
-    brand_box.append(&app_sub);
     sidebar.append(&brand_box);
 
     // Smart Fuzzy + Intent Search Entry
@@ -114,20 +111,15 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     search_entry.set_margin_end(12);
     sidebar.append(&search_entry);
 
-    // Pinned Live Quick Guide at the bottom of the left sidebar
+    // Collapsible Quick Guide (collapsed by default) pinned at the sidebar bottom.
     let guide = QuickGuide::new();
-    let guide_wrap = GtkBox::new(Orientation::Vertical, 0);
+    let guide_toggle = guide.make_toggle();
+    let guide_wrap = GtkBox::new(Orientation::Vertical, 6);
     guide_wrap.set_margin_start(12);
     guide_wrap.set_margin_end(12);
     guide_wrap.set_margin_bottom(12);
     guide_wrap.append(guide.widget());
-
-    guide.attach_hover(
-        &search_entry,
-        "Smart Search",
-        "Type a setting or intent like \"wifi\", \"qr\", \"api\", \"avatar\", \"rollback\", or \"bios\".\nFilters the list and jumps straight to the best match.",
-        None,
-    );
+    guide_wrap.append(&guide_toggle);
 
     // Grouped Nav List inside a scrollable container
     let nav_scroll = ScrolledWindow::builder()
@@ -135,6 +127,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         .vscrollbar_policy(PolicyType::Automatic)
         .vexpand(true)
         .build();
+    nav_scroll.set_kinetic_scrolling(true);
     let nav_box = GtkBox::new(Orientation::Vertical, 3);
     nav_box.set_margin_start(10);
     nav_box.set_margin_end(10);
@@ -151,6 +144,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     content_wrap.add_css_class("content-pane");
     content_wrap.set_hexpand(true);
     content_wrap.set_vexpand(true);
+    content_wrap.set_overflow(gtk4::Overflow::Hidden);
 
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
@@ -164,6 +158,10 @@ fn build_ui(app: &Application, initial_tab: PageId) {
     stack.add_named(&pages::clipboard::build_page(&guide), Some(PageId::Clipboard.slug()));
     stack.add_named(&pages::network::build_page(&win, &guide), Some(PageId::Network.slug()));
     stack.add_named(&pages::system::build_page(&win, &guide), Some(PageId::System.slug()));
+    stack.add_named(
+        &pages::timemachine::build_page(&guide),
+        Some(PageId::TimeMachine.slug()),
+    );
 
     content_wrap.append(&stack);
 
@@ -306,8 +304,13 @@ fn main() -> ExitCode {
         CliResult::Exit(code) => return code,
     };
 
+    // The Wayland app_id must be exactly `gulf-settings` so the dock can match the
+    // window to gulf-settings.desktop (StartupWMClass) and the hicolor icon.
+    // GApplication ids require a dot, so the id is carried via prgname/program class.
+    glib::set_prgname(Some("gulf-settings"));
+    glib::set_application_name("Gulf Settings");
+
     let app = Application::builder()
-        .application_id("org.gulfos.settings")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 

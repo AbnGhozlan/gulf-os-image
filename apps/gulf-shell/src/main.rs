@@ -105,17 +105,9 @@ impl ShellController {
         }
     }
 
+    /// Companion customization now lives in the standalone Gulf Settings app.
     fn open_studio(&self) {
-        self.follow_pill.hide_immediate();
-        let current = *self.active_overlay.borrow();
-        if let Some(prev) = current {
-            if !matches!(prev, OverlayKind::Ai | OverlayKind::FollowAlong) {
-                self.close_overlay_immediate(prev);
-            }
-        }
-        *self.active_overlay.borrow_mut() = Some(OverlayKind::Ai);
-        self.shelf.set_active_overlay(Some(OverlayKind::Ai));
-        self.ai_bar.open_studio();
+        shelf::open_settings("studio");
     }
 
     fn open_follow_along_action(&self, text: String, action: FollowAlongAction) {

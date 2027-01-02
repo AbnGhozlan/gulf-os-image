@@ -190,10 +190,6 @@ impl CompanionConfig {
         self.level.max((self.xp / 50) + 1)
     }
 
-    pub fn xp_in_current_level(&self) -> u32 {
-        self.xp % 50
-    }
-
     pub fn display_name(&self) -> &str {
         let trimmed = self.name.trim();
         if trimmed.is_empty() {

@@ -4,6 +4,7 @@ pub mod modes;
 pub mod network;
 pub mod studio;
 pub mod system;
+pub mod timemachine;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavGroup {
@@ -34,6 +35,7 @@ pub enum PageId {
     Clipboard,
     Network,
     System,
+    TimeMachine,
 }
 
 impl PageId {
@@ -45,6 +47,7 @@ impl PageId {
             PageId::Clipboard => "clipboard",
             PageId::Network => "network",
             PageId::System => "system",
+            PageId::TimeMachine => "timemachine",
         }
     }
 
@@ -55,7 +58,10 @@ impl PageId {
             "modes" | "entry-modes" | "entry" => Some(PageId::Modes),
             "clipboard" | "pinned" | "snippets" => Some(PageId::Clipboard),
             "network" | "wifi" | "bluetooth" | "bt" => Some(PageId::Network),
-            "system" | "time-machine" | "bootc" | "updates" | "about" => Some(PageId::System),
+            "system" | "updates" | "about" => Some(PageId::System),
+            "timemachine" | "time-machine" | "time_machine" | "bootc" | "rollback" => {
+                Some(PageId::TimeMachine)
+            }
             _ => None,
         }
     }
@@ -196,34 +202,21 @@ pub const PAGES: &[PageMeta] = &[
     PageMeta {
         id: PageId::System,
         group: NavGroup::System,
-        icon: "🛟",
-        title: "System & Time Machine",
+        icon: "⚙",
+        title: "System",
         keywords: &[
-            "system",
-            "time",
-            "machine",
-            "bootc",
-            "update",
-            "updates",
-            "upgrade",
-            "auto",
-            "rollback",
-            "previous",
-            "deployment",
-            "snapshot",
-            "bios",
-            "uefi",
-            "firmware",
-            "reboot",
-            "cache",
-            "journal",
-            "clean",
-            "about",
-            "version",
-            "kernel",
-            "cpu",
-            "ram",
-            "disk",
+            "system", "update", "updates", "auto", "bios", "uefi", "firmware", "reboot", "cache",
+            "journal", "clean", "about", "version", "kernel", "cpu", "ram", "disk",
+        ],
+    },
+    PageMeta {
+        id: PageId::TimeMachine,
+        group: NavGroup::System,
+        icon: "🛟",
+        title: "Time Machine",
+        keywords: &[
+            "time", "machine", "bootc", "upgrade", "rollback", "previous", "deployment",
+            "snapshot", "restore", "atomic", "image",
         ],
     },
 ];

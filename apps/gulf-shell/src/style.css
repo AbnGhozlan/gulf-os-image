@@ -701,6 +701,25 @@ popover.companion-popover > contents {
     color: #0b1930;
 }
 
+.ai-gear-btn {
+    background-color: rgba(11, 25, 48, 0.06);
+    border: 1px solid rgba(11, 25, 48, 0.14);
+    border-radius: 999px;
+    padding: 0;
+    min-width: 26px;
+    min-height: 26px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #0b1930;
+    box-shadow: none;
+    transition: all 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ai-gear-btn:hover {
+    background-color: rgba(16, 185, 129, 0.24);
+    border-color: rgba(16, 185, 129, 0.60);
+}
+
 .ai-chat-scroll {
     background: transparent;
 }

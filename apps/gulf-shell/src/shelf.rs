@@ -31,6 +31,12 @@ const PINNED_APPS: &[PinnedApp] = &[
         cmd: &["brave-browser", "--ozone-platform=wayland"],
     },
     PinnedApp {
+        name: "Gulf Settings",
+        match_tokens: &["gulf-settings", "org.gulfos.settings"],
+        icon_candidates: &["gulf-settings", "preferences-system", "applications-system"],
+        cmd: &["gulf-settings"],
+    },
+    PinnedApp {
         name: "Terminal",
         match_tokens: &["foot"],
         icon_candidates: &["foot", "utilities-terminal"],
@@ -654,6 +660,15 @@ fn pick_available_icon(candidates: &[&'static str]) -> &'static str {
         .last()
         .copied()
         .unwrap_or("application-x-executable")
+}
+
+/// Spawns `gulf-settings --tab <tab>` detached in the background (no daemon, no wait).
+pub fn open_settings(tab: &str) {
+    spawn_detached(&[
+        "gulf-settings".to_string(),
+        "--tab".to_string(),
+        tab.to_string(),
+    ]);
 }
 
 fn spawn_detached(args: &[String]) {

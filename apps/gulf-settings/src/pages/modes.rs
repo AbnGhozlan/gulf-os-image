@@ -1,12 +1,13 @@
 use crate::state::{self, EntryMode};
 use crate::widgets::{
-    make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide, StatusBadge,
+    make_page_scroll, pass_scroll_to_parent,
+    make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide,
 };
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Adjustment, Align, Box as GtkBox, Entry, Label, Orientation, PolicyType, Scale, ScrolledWindow,
+    Adjustment, Align, Box as GtkBox, Entry, Label, Orientation, Scale, ScrolledWindow,
     SpinButton, Switch,
 };
 use std::cell::RefCell;
@@ -110,31 +111,19 @@ fn render_mode_cards(
         icon_entry.add_css_class("field-entry");
         icon_entry.add_css_class("icon-entry");
         gtk4::prelude::EntryExt::set_alignment(&icon_entry, 0.5);
-        guide.attach_hover(
-            &icon_entry,
-            "Mode Icon",
-            "Emoji or short symbol displayed next to this mode on the login screen and AI bar.\nSynced to greeter state when you save.",
-            Some(StatusBadge::Live),
-        );
 
         let name_entry = Entry::new();
         name_entry.set_text(&mode.name);
         name_entry.set_placeholder_text(Some("Mode name (e.g. Work Mode)"));
         name_entry.set_hexpand(true);
         name_entry.add_css_class("field-entry");
-        guide.attach_hover(
-            &name_entry,
-            "Mode Name",
-            "Friendly title shown on the pre-login mode picker and inside Gulf Shell.\nApplies after clicking Save Modes.",
-            Some(StatusBadge::Live),
-        );
 
         let del_btn = HelpActionButton::new(
             guide,
             "Delete",
             "Delete Mode",
-            "Removes this entry mode from the list. At least one mode must remain.\nClick Save Modes to persist.",
-            Some(StatusBadge::Safe),
+            "",
+            None,
             "danger-btn",
         );
         del_btn.button().set_sensitive(total > 1);
@@ -174,12 +163,6 @@ fn render_mode_cards(
         apps_entry.set_placeholder_text(Some("brave-browser, foot (comma-separated)"));
         apps_entry.set_hexpand(true);
         apps_entry.add_css_class("field-entry");
-        guide.attach_hover(
-            &apps_entry,
-            "Startup Apps",
-            "Comma-separated commands launched automatically when you enter this mode.\nLeave blank to open no extra apps.",
-            Some(StatusBadge::Live),
-        );
         apps_row.append(&apps_lbl);
         apps_row.append(&apps_entry);
         card.append(&apps_row);
@@ -201,8 +184,7 @@ fn render_mode_cards(
             &dnd_box,
             "Do Not Disturb",
             "Silences desktop notifications automatically while this mode is active.\nApplies when launching this mode.",
-            Some(StatusBadge::Live),
-        );
+    );
 
         // Focus Timer
         let focus_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -212,14 +194,14 @@ fn render_mode_cards(
         let focus_adj = Adjustment::new(mode.focus_timer_mins as f64, 0.0, 240.0, 5.0, 15.0, 0.0);
         let focus_spin = SpinButton::new(Some(&focus_adj), 1.0, 0);
         focus_spin.set_width_chars(4);
+        pass_scroll_to_parent(&focus_spin);
         focus_box.append(&focus_lbl);
         focus_box.append(&focus_spin);
         guide.attach_hover(
             &focus_box,
             "Focus Timer",
             "Starts a countdown timer in minutes upon entering this mode (0 disables it).\nUseful for Pomodoro work sprints.",
-            Some(StatusBadge::Live),
-        );
+    );
 
         // Brightness override
         let bright_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -243,6 +225,7 @@ fn render_mode_cards(
         bright_scale.set_hexpand(true);
         bright_scale.set_digits(0);
         bright_scale.set_sensitive(mode.brightness.is_some());
+        pass_scroll_to_parent(&bright_scale);
 
         let scale_c = bright_scale.clone();
         bright_switch.connect_state_set(move |_, active| {
@@ -253,12 +236,6 @@ fn render_mode_cards(
         bright_box.append(&bright_lbl);
         bright_box.append(&bright_switch);
         bright_box.append(&bright_scale);
-        guide.attach_hover(
-            &bright_box,
-            "Brightness Override",
-            "Optionally sets screen brightness (10–100%) when this mode starts.\nTurn off to keep your current brightness.",
-            Some(StatusBadge::Live),
-        );
 
         opts_row.append(&dnd_box);
         opts_row.append(&focus_box);
@@ -280,18 +257,14 @@ fn render_mode_cards(
 }
 
 pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
-    let scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
+    let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
     body.set_margin_top(20);
     body.set_margin_bottom(24);
     body.set_margin_start(22);
     body.set_margin_end(22);
+    body.set_hexpand(true);
 
     body.append(&make_page_header(
         "Entry Modes",
@@ -325,8 +298,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         guide,
         "+ Add Mode",
         "Add Entry Mode",
-        "Creates a new blank mode card you can customize with icon, apps, DND, brightness, and timer.\nClick Save Modes when finished.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "action-btn",
     );
 
@@ -337,8 +310,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         guide,
         "Save Modes",
         "Save Modes",
-        "Writes ~/.config/gulf-os/modes.json and syncs a 0644 copy for the login greeter.\nNo reboot required.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "primary-btn",
     );
 

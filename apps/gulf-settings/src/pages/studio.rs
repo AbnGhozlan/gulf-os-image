@@ -1,14 +1,15 @@
 use crate::state::{self, CompanionConfig};
 use crate::widgets::{
+    make_page_scroll,
     make_divider, make_page_header, make_section_card, set_css_flag, show_toast, HelpActionButton,
-    QuickGuide, SettingRow, StatusBadge,
+    QuickGuide, SettingRow,
 };
 use gtk4::cairo::{self, LineCap, LineJoin};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, DrawingArea, Entry, EventControllerMotion, Label, Orientation,
-    PolicyType, ScrolledWindow, Switch,
+    ScrolledWindow, Switch,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -734,12 +735,9 @@ fn draw_accessory(
 }
 
 fn build_pill_group<G, S>(
-    guide: &QuickGuide,
     draft: &Rc<RefCell<CompanionConfig>>,
     preview: &DrawingArea,
     options: &[(&str, &str)],
-    hover_title: &str,
-    hover_help: &str,
     get_val: G,
     set_val: S,
 ) -> GtkBox
@@ -757,7 +755,6 @@ where
         let btn = Button::with_label(label);
         btn.add_css_class("pill-btn");
         set_css_flag(&btn, "selected", current == id);
-        guide.attach_hover(&btn, hover_title, hover_help, Some(StatusBadge::Live));
         row.append(&btn);
         buttons.push((id.to_string(), btn));
     }
@@ -786,18 +783,14 @@ where
 }
 
 pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
-    let scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
+    let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
     body.set_margin_top(20);
     body.set_margin_bottom(24);
     body.set_margin_start(22);
     body.set_margin_end(22);
+    body.set_hexpand(true);
 
     body.append(&make_page_header(
         "Companion Studio",
@@ -856,12 +849,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         area_leave.queue_draw();
     });
     preview_area.add_controller(motion);
-    guide.attach_hover(
-        &preview_area,
-        "Live 2D Companion Preview",
-        "Hover over your companion to see it wave! Matches the exact Cairo artwork shown in Gulf Shell.\nClick Save to apply everywhere.",
-        Some(StatusBadge::Live),
-    );
 
     stage.append(&preview_area);
 
@@ -931,8 +918,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Show on Desktop Shelf",
             "Display your companion perched on the Gulf AI pill.",
-            "Hiding only conceals the character artwork; Gulf AI stays ready whenever you press the shortcut.\nApplies after saving.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &visible_sw,
         )
         .widget(),
@@ -964,8 +951,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Companion Name",
             "Shown in Studio, greetings, and the AI system prompt.",
-            "Pick any Arabic or English name for your assistant.\nApplies to both desktop and login screen after saving.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &name_entry,
         )
         .widget(),
@@ -973,7 +960,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     persona_card.append(&make_divider());
 
     let role_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -982,8 +968,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("translator", "Translate"),
             ("general", "General"),
         ],
-        "Education / Role",
-        "Shapes your companion's expertise when answering questions in Gulf AI.\nUpdates immediately after saving.",
         |c| c.education.as_str(),
         |c, v| c.education = v,
     );
@@ -992,8 +976,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Education / Role",
             "Tailors Gulf AI's specialty and explanation style.",
-            "Choose Dev, Business, Translate, or General assistant expertise.\nSaved inside companion.json and synced to the greeter.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &role_pills,
         )
         .widget(),
@@ -1001,7 +985,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     persona_card.append(&make_divider());
 
     let tone_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -1009,8 +992,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("concise", "Concise"),
             ("formal", "Formal"),
         ],
-        "Speaking Tone",
-        "Controls whether Gulf AI replies warmly, concisely, or formally.\nUpdates on your next chat after saving.",
         |c| c.tone.as_str(),
         |c, v| c.tone = v,
     );
@@ -1019,8 +1000,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Speaking Tone",
             "Choose how Gulf AI phrases its replies.",
-            "Switch between Friendly, Concise, or Formal responses.\nApplies live after saving.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &tone_pills,
         )
         .widget(),
@@ -1034,7 +1015,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     );
 
     let skin_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -1043,8 +1023,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("tan", "Tan"),
             ("deep", "Deep"),
         ],
-        "Skin Tone",
-        "Updates the preview right away.\nClick Save Companion to sync to Gulf Shell and the login screen.",
         |c| c.skin_tone.as_str(),
         |c, v| c.skin_tone = v,
     );
@@ -1053,8 +1031,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Skin Tone",
             "Choose your companion's complexion palette.",
-            "Updates the live preview instantly.\nClick Save Companion to apply everywhere.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &skin_pills,
         )
         .widget(),
@@ -1062,7 +1040,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     look_card.append(&make_divider());
 
     let hair_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -1071,8 +1048,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("spiky", "Spiky"),
             ("long", "Long"),
         ],
-        "Hair Style",
-        "Switch between Modern, Curly, Spiky, and Long silhouettes.\nNote: Thobe outfit layers a traditional ghutra & agal on top.",
         |c| c.hair_style.as_str(),
         |c, v| c.hair_style = v,
     );
@@ -1081,8 +1056,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Hair Style",
             "Select the hairstyle silhouette.",
-            "Previews instantaneously in the stage above.\nClick Save Companion to persist.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &hair_pills,
         )
         .widget(),
@@ -1094,7 +1069,7 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     swatch_row.set_valign(Align::Center);
     swatch_row.set_halign(Align::End);
     let mut swatch_btns: Vec<(String, Button)> = Vec::new();
-    for &(name, hex) in HAIR_COLOR_PRESETS {
+    for &(_, hex) in HAIR_COLOR_PRESETS {
         let dot = DrawingArea::new();
         dot.set_content_width(16);
         dot.set_content_height(16);
@@ -1110,12 +1085,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         b.set_child(Some(&dot));
         let is_sel = draft.borrow().hair_color.trim().eq_ignore_ascii_case(hex);
         set_css_flag(&b, "selected", is_sel);
-        guide.attach_hover(
-            &b,
-            &format!("Hair Color: {}", name),
-            "Changes the preview hair tint immediately.\nClick Save Companion to keep your selection.",
-            Some(StatusBadge::Live),
-        );
         swatch_row.append(&b);
         swatch_btns.push((hex.to_string(), b));
     }
@@ -1138,8 +1107,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Hair Color",
             "Pick a Gulf-curated hair palette swatch.",
-            "Choose from Slate, Jet, Chestnut, Amber, Emerald, or Gold.\nApplies immediately in the preview.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &swatch_row,
         )
         .widget(),
@@ -1147,7 +1116,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     look_card.append(&make_divider());
 
     let outfit_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -1156,8 +1124,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("blazer", "Blazer"),
             ("cyber", "Cyber"),
         ],
-        "Outfit",
-        "Try the cozy Gulf Hoodie, traditional Thobe with ghutra & agal, Executive Blazer, or Cyber jacket.\nClick Save Companion to sync everywhere.",
         |c| c.outfit.as_str(),
         |c, v| c.outfit = v,
     );
@@ -1166,8 +1132,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Outfit",
             "Switch attire including the traditional Gulf Thobe.",
-            "Updates the live Cairo preview right away.\nSyncs cleanly to the login greeter on save.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &outfit_pills,
         )
         .widget(),
@@ -1175,7 +1141,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     look_card.append(&make_divider());
 
     let acc_pills = build_pill_group(
-        guide,
         &draft,
         &preview_area,
         &[
@@ -1186,8 +1151,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             ("coffee", "Coffee"),
             ("crown", "Crown"),
         ],
-        "Accessory",
-        "Equip glasses, emerald headphones, AR visor, Gulf coffee cup, or gold crown.\nPreviews immediately and saves on click.",
         |c| c.accessory.as_str(),
         |c, v| c.accessory = v,
     );
@@ -1196,8 +1159,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
             guide,
             "Accessories",
             "Add optional headwear, glasses, coffee, or a gold crown.",
-            "Customize extra flair for your companion.\nClick Save Companion to update Gulf Shell and the greeter.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             &acc_pills,
         )
         .widget(),
@@ -1214,8 +1177,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         guide,
         "Save Companion",
         "Save Companion",
-        "Saves ~/.config/gulf-os/companion.json and syncs a 0644 copy to /var/lib/gulf-os/greeter-state/companion.json.\nApplies live with no reboot required.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "primary-btn",
     );
 

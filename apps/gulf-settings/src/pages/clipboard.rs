@@ -1,10 +1,11 @@
 use crate::state::{self, PinnedSnippet};
 use crate::widgets::{
-    make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide, StatusBadge,
+    make_page_scroll,
+    make_page_header, make_section_card, show_toast, HelpActionButton, QuickGuide,
 };
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Entry, Label, Orientation, PolicyType, ScrolledWindow, TextView, WrapMode,
+    Align, Box as GtkBox, Entry, Label, Orientation, ScrolledWindow, TextView, WrapMode,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -71,8 +72,8 @@ fn render_snippets(
             guide,
             "Copy",
             "Copy Snippet",
-            "Copies this snippet directly to your Wayland clipboard via wl-copy.\nReady to paste immediately.",
-            Some(StatusBadge::Live),
+            "",
+            None,
             "action-btn",
         );
         let content_c = item.content.clone();
@@ -95,8 +96,8 @@ fn render_snippets(
             guide,
             "Delete",
             "Delete Snippet",
-            "Removes this snippet from ~/.config/gulf-os/pinned_clipboard.json immediately.\nDoes not clear your active clipboard.",
-            Some(StatusBadge::Safe),
+            "",
+            None,
             "danger-btn",
         );
         let items_del = items.clone();
@@ -128,18 +129,14 @@ fn render_snippets(
 }
 
 pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
-    let scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
+    let scroll = make_page_scroll();
 
     let body = GtkBox::new(Orientation::Vertical, 14);
     body.set_margin_top(20);
     body.set_margin_bottom(24);
     body.set_margin_start(22);
     body.set_margin_end(22);
+    body.set_hexpand(true);
 
     body.append(&make_page_header(
         "Pinned Clipboard",
@@ -163,12 +160,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     let label_entry = Entry::new();
     label_entry.set_placeholder_text(Some("Label (e.g. Work Email, Git Reset, Greeting)"));
     label_entry.add_css_class("field-entry");
-    guide.attach_hover(
-        &label_entry,
-        "Snippet Label",
-        "Short title so you can spot the right snippet quickly.\nIf left blank, the first line of the snippet is used.",
-        Some(StatusBadge::Live),
-    );
 
     let tv_frame = GtkBox::new(Orientation::Vertical, 0);
     tv_frame.add_css_class("textview-frame");
@@ -177,12 +168,6 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
     text_view.set_wrap_mode(WrapMode::WordChar);
     text_view.set_height_request(76);
     tv_frame.append(&text_view);
-    guide.attach_hover(
-        &text_view,
-        "Snippet Content",
-        "Paste any reusable text, template, or terminal command here.\nStored privately in your home directory.",
-        Some(StatusBadge::Safe),
-    );
 
     let add_row = GtkBox::new(Orientation::Horizontal, 8);
     add_row.set_halign(Align::End);
@@ -190,8 +175,8 @@ pub fn build_page(guide: &QuickGuide) -> ScrolledWindow {
         guide,
         "+ Add Snippet",
         "Add Snippet",
-        "Saves this snippet immediately to ~/.config/gulf-os/pinned_clipboard.json.\nAvailable for one-click copying right away.",
-        Some(StatusBadge::Live),
+        "",
+        None,
         "primary-btn",
     );
     add_row.append(add_btn.button());
