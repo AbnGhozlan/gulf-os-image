@@ -597,7 +597,8 @@ pub fn build_page(
     let app_tile_refs: Rc<RefCell<Vec<(String, String, Button, Label)>>> =
         Rc::new(RefCell::new(Vec::new()));
 
-    {
+    let load_apps_once = {
+        let apps_loaded = Rc::new(Cell::new(false));
         let flow_c = apps_flow.clone();
         let loading_c = apps_loading.clone();
         let sel_c = selected_ids.clone();
@@ -608,87 +609,107 @@ pub fn build_page(
         let r_c = red_sw.clone();
         let t_c = toast.clone();
 
-        state::spawn_bg(scan_installed_apps, move |apps| {
-            loading_c.set_visible(false);
-            let theme = gdk::Display::default().map(|d| IconTheme::for_display(&d));
-
-            for app in apps {
-                inst_c
-                    .borrow_mut()
-                    .insert(app.app_id.to_ascii_lowercase());
-
-                let btn = Button::new();
-                btn.add_css_class("app-shield-tile");
-                btn.set_hexpand(true);
-
-                let row = GtkBox::new(Orientation::Horizontal, 10);
-                row.set_valign(Align::Center);
-
-                let icon_name = app
-                    .icon_name
-                    .as_deref()
-                    .filter(|n| {
-                        theme
-                            .as_ref()
-                            .map(|th| th.has_icon(n))
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or("application-x-executable");
-                let icon = Image::from_icon_name(icon_name);
-                icon.set_pixel_size(24);
-
-                let name_lbl = Label::new(Some(&app.name));
-                name_lbl.add_css_class("setting-title");
-                name_lbl.set_halign(Align::Start);
-                name_lbl.set_xalign(0.0);
-                name_lbl.set_hexpand(true);
-                name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-                let badge = Label::new(Some("✓"));
-                badge.add_css_class("shield-tag");
-                let is_on = is_id_protected(&sel_c.borrow(), &app.app_id);
-                set_css_flag(&btn, "selected", is_on);
-                badge.set_visible(is_on);
-
-                row.append(&icon);
-                row.append(&name_lbl);
-                row.append(&badge);
-                btn.set_child(Some(&row));
-
-                let app_id = app.app_id.clone();
-                let sel_click = sel_c.clone();
-                let h_click = h_c.clone();
-                let r_click = r_c.clone();
-                let t_click = t_c.clone();
-                let badge_click = badge.clone();
-                btn.connect_clicked(move |b| {
-                    let (enabled, next_ids) = {
-                        let mut list = sel_click.borrow_mut();
-                        if is_id_protected(&list, &app_id) {
-                            list.retain(|x| !x.eq_ignore_ascii_case(&app_id));
-                            (false, list.clone())
-                        } else {
-                            list.push(app_id.clone());
-                            (true, list.clone())
-                        }
-                    };
-                    set_css_flag(b, "selected", enabled);
-                    badge_click.set_visible(enabled);
-                    save_privacy_prefs(h_click.is_active(), r_click.is_active(), next_ids, &t_click);
-                });
-
-                flow_c.insert(&btn, -1);
-                tile_refs_c.borrow_mut().push((
-                    app.app_id,
-                    app.name.to_lowercase(),
-                    btn,
-                    badge,
-                ));
+        Rc::new(move || {
+            if apps_loaded.replace(true) {
+                return;
             }
+            let flow_c = flow_c.clone();
+            let loading_c = loading_c.clone();
+            let sel_c = sel_c.clone();
+            let inst_c = inst_c.clone();
+            let tile_refs_c = tile_refs_c.clone();
+            let chips_c = chips_c.clone();
+            let h_c = h_c.clone();
+            let r_c = r_c.clone();
+            let t_c = t_c.clone();
 
-            render_custom_chips(&chips_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
-        });
-    }
+            state::spawn_bg(scan_installed_apps, move |apps| {
+                loading_c.set_visible(false);
+                let theme = gdk::Display::default().map(|d| IconTheme::for_display(&d));
+
+                for app in apps {
+                    inst_c
+                        .borrow_mut()
+                        .insert(app.app_id.to_ascii_lowercase());
+
+                    let btn = Button::new();
+                    btn.add_css_class("app-shield-tile");
+                    btn.set_hexpand(true);
+
+                    let row = GtkBox::new(Orientation::Horizontal, 10);
+                    row.set_valign(Align::Center);
+
+                    let icon_name = app
+                        .icon_name
+                        .as_deref()
+                        .filter(|n| {
+                            theme
+                                .as_ref()
+                                .map(|th| th.has_icon(n))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or("application-x-executable");
+                    let icon = Image::from_icon_name(icon_name);
+                    icon.set_pixel_size(24);
+
+                    let name_lbl = Label::new(Some(&app.name));
+                    name_lbl.add_css_class("setting-title");
+                    name_lbl.set_halign(Align::Start);
+                    name_lbl.set_xalign(0.0);
+                    name_lbl.set_hexpand(true);
+                    name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                    let badge = Label::new(Some("✓"));
+                    badge.add_css_class("shield-tag");
+                    let is_on = is_id_protected(&sel_c.borrow(), &app.app_id);
+                    set_css_flag(&btn, "selected", is_on);
+                    badge.set_visible(is_on);
+
+                    row.append(&icon);
+                    row.append(&name_lbl);
+                    row.append(&badge);
+                    btn.set_child(Some(&row));
+
+                    let app_id = app.app_id.clone();
+                    let sel_click = sel_c.clone();
+                    let h_click = h_c.clone();
+                    let r_click = r_c.clone();
+                    let t_click = t_c.clone();
+                    let badge_click = badge.clone();
+                    btn.connect_clicked(move |b| {
+                        let (enabled, next_ids) = {
+                            let mut list = sel_click.borrow_mut();
+                            if is_id_protected(&list, &app_id) {
+                                list.retain(|x| !x.eq_ignore_ascii_case(&app_id));
+                                (false, list.clone())
+                            } else {
+                                list.push(app_id.clone());
+                                (true, list.clone())
+                            }
+                        };
+                        set_css_flag(b, "selected", enabled);
+                        badge_click.set_visible(enabled);
+                        save_privacy_prefs(
+                            h_click.is_active(),
+                            r_click.is_active(),
+                            next_ids,
+                            &t_click,
+                        );
+                    });
+
+                    flow_c.insert(&btn, -1);
+                    tile_refs_c.borrow_mut().push((
+                        app.app_id,
+                        app.name.to_lowercase(),
+                        btn,
+                        badge,
+                    ));
+                }
+
+                render_custom_chips(&chips_c, &sel_c, &inst_c, &h_c, &r_c, &t_c);
+            });
+        })
+    };
 
     {
         let refs_c = app_tile_refs.clone();
@@ -782,7 +803,14 @@ pub fn build_page(
             });
         })
     };
-    trigger_proc_scan();
+    {
+        let load_apps = load_apps_once.clone();
+        let scan_procs = trigger_proc_scan.clone();
+        scroll.connect_map(move |_| {
+            load_apps();
+            scan_procs();
+        });
+    }
     {
         let t_scan = trigger_proc_scan.clone();
         mon_refresh_btn.connect_clicked(move |_| t_scan());

@@ -811,15 +811,30 @@ progressbar.usage-bar.usage-crit progress {
     color: #0d9488;
 }
 
+scrollbar,
+scrollbar.overlay-indicator,
+scrollbar contents,
+scrollbar trough {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+}
+
 scrollbar slider {
-    background-color: rgba(15, 23, 42, 0.20);
-    border-radius: 999px;
-    min-width: 6px;
-    min-height: 6px;
+    background-color: rgba(148, 163, 184, 0.35);
+    background-image: none;
+    border: none;
+    border-radius: 99px;
+    min-width: 4px;
+    min-height: 24px;
+    margin: 2px;
 }
 
 scrollbar slider:hover {
-    background-color: rgba(13, 148, 136, 0.45);
+    background-color: rgba(148, 163, 184, 0.58);
 }
 
 /* ── Window Close Button ────────────────────────────────────────────── */
@@ -1264,8 +1279,19 @@ window.modal-window {{
     color: #0f172a;
     border-color: rgba(255, 255, 255, 0.65);
 }}
+scrollbar,
+scrollbar.overlay-indicator,
+scrollbar contents,
+scrollbar trough {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+}}
 scrollbar slider {{
-    background-color: rgba(226, 232, 240, 0.28);
+    background-color: rgba(148, 163, 184, 0.35);
+}}
+scrollbar slider:hover {{
+    background-color: rgba(148, 163, 184, 0.58);
 }}
 "#
         ));

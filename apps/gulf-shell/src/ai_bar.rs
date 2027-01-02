@@ -318,7 +318,7 @@ impl AiBarOverlay {
         let host = OverlayHost::new(
             app,
             "gulf-shell-ai",
-            CardAnchor::BottomCenter,
+            CardAnchor::BottomLeft,
             &card,
             on_close_notify,
         );

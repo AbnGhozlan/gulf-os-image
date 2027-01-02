@@ -43,30 +43,29 @@ tooltip label {
  * Shared Light Frosted-Glass Pills & Overlay Cards
  * ============================================================================ */
 
+button#shortcuts-pill,
+button#gulf-ai-pill,
 #dock-pill,
 #status-pill,
 .glass-card,
 .glass-pill-card {
     background-color: rgba(236, 243, 246, 0.66);
+    background-image: none;
     border: 1px solid rgba(255, 255, 255, 0.55);
     color: #0f172a;
     box-shadow: 0 6px 20px rgba(15, 35, 45, 0.14);
 }
 
 /* ============================================================================
- * Unified Centered Dock Inner Pills (Gulf AI, Shortcuts)
+ * Bottom-Left Frosted-Glass Pills (⌘ Shortcuts & ✦ Gulf AI)
  * ============================================================================ */
 
 button#shortcuts-pill,
 button#gulf-ai-pill,
-button.dock-pill-btn {
-    background-color: rgba(15, 23, 42, 0.07);
-    background-image: none;
-    box-shadow: none;
-    border: 1px solid rgba(15, 23, 42, 0.10);
+button.shelf-outer-pill {
     border-radius: 999px;
-    padding: 4px 13px;
-    min-height: 40px;
+    padding: 4px 14px;
+    min-height: 42px;
     font-size: 12.5px;
     font-weight: 600;
     color: #0f172a;
@@ -75,23 +74,21 @@ button.dock-pill-btn {
 
 button#shortcuts-pill:hover,
 button#gulf-ai-pill:hover,
-button.dock-pill-btn:hover {
-    background-color: rgba(15, 23, 42, 0.12);
+button.shelf-outer-pill:hover {
+    background-color: rgba(255, 255, 255, 0.78);
     background-image: none;
-    box-shadow: none;
-    border-color: rgba(13, 148, 136, 0.45);
+    border-color: rgba(13, 148, 136, 0.48);
     color: #0f172a;
     transform: translateY(-1px);
 }
 
 button#shortcuts-pill.pill-active,
 button#gulf-ai-pill.pill-active,
-button.dock-pill-btn.pill-active,
+button.shelf-outer-pill.pill-active,
 #status-pill.pill-active {
-    background-color: rgba(13, 148, 136, 0.16);
+    background-color: rgba(13, 148, 136, 0.18);
     background-image: none;
-    box-shadow: none;
-    border-color: rgba(13, 148, 136, 0.50);
+    border-color: rgba(13, 148, 136, 0.52);
     color: #0f172a;
 }
 
@@ -230,17 +227,17 @@ popover.companion-popover > contents {
  * ============================================================================ */
 
 #dock-pill {
-    border-radius: 20px;
-    padding: 7px 14px;
-    min-height: 60px;
+    border-radius: 16px;
+    padding: 4px 10px;
+    min-height: 48px;
 }
 
 button.dock-launcher-btn {
-    border-radius: 14px;
+    border-radius: 11px;
     padding: 0;
-    min-width: 46px;
-    min-height: 46px;
-    font-size: 20px;
+    min-width: 40px;
+    min-height: 40px;
+    font-size: 19px;
     font-weight: 600;
     color: #0f172a;
     background-color: rgba(15, 23, 42, 0.07);
@@ -262,7 +259,7 @@ button.dock-launcher-btn.pill-active {
 .dock-separator {
     background-color: rgba(15, 23, 42, 0.18);
     min-width: 1px;
-    min-height: 26px;
+    min-height: 22px;
     margin: 0 2px;
 }
 
@@ -270,10 +267,10 @@ button.dock-item-btn {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
-    border-radius: 14px;
-    padding: 3px 4px 2px 4px;
-    min-width: 46px;
-    min-height: 46px;
+    border-radius: 11px;
+    padding: 1px 2px 1px 2px;
+    min-width: 40px;
+    min-height: 40px;
     box-shadow: none;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -286,7 +283,7 @@ button.dock-item-btn:hover {
 }
 
 button.dock-item-btn.dock-running {
-    background-color: rgba(13, 148, 136, 0.08);
+    background-color: transparent;
     background-image: none;
 }
 
@@ -298,23 +295,23 @@ button.dock-item-btn.dock-focused {
 
 .dock-dot {
     min-width: 4px;
-    min-height: 4px;
+    min-height: 3px;
     border-radius: 999px;
     background-color: transparent;
-    margin-top: 2px;
+    margin-top: 1px;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .dock-dot-running {
-    min-width: 4px;
-    min-height: 4px;
-    background-color: #10b981;
+    min-width: 5px;
+    min-height: 3px;
+    background-color: #0d9488;
 }
 
 .dock-dot-focused {
     min-width: 12px;
-    min-height: 4px;
-    background-color: #0f766e;
+    min-height: 3px;
+    background-color: #0d9488;
 }
 
 /* ============================================================================
@@ -324,7 +321,7 @@ button.dock-item-btn.dock-focused {
 #status-pill {
     border-radius: 999px;
     padding: 4px 12px;
-    min-height: 38px;
+    min-height: 42px;
     font-size: 12.5px;
     transition: all 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }

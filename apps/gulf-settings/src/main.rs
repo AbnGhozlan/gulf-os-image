@@ -128,6 +128,7 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         .vscrollbar_policy(PolicyType::Automatic)
         .vexpand(true)
         .build();
+    nav_scroll.set_overlay_scrolling(true);
     nav_scroll.set_propagate_natural_height(false);
     nav_scroll.set_propagate_natural_width(false);
     nav_scroll.set_kinetic_scrolling(true);
@@ -245,17 +246,19 @@ fn build_ui(app: &Application, initial_tab: PageId) {
         for meta in PAGES.iter().filter(|m| m.group == group) {
             let btn = Button::new();
             btn.add_css_class("nav-item");
+            btn.set_halign(Align::Fill);
             btn.set_hexpand(true);
 
-            let row = GtkBox::new(Orientation::Horizontal, 10);
-            row.set_halign(Align::Fill);
-            row.set_hexpand(true);
-            row.set_valign(Align::Center);
+            let row_box = GtkBox::new(Orientation::Horizontal, 10);
+            row_box.set_halign(Align::Fill);
+            row_box.set_hexpand(true);
+            row_box.set_valign(Align::Center);
 
             let badge = GtkBox::new(Orientation::Horizontal, 0);
             badge.add_css_class("nav-icon-badge");
             badge.add_css_class(meta.badge_class);
-            badge.set_halign(Align::Center);
+            badge.set_halign(Align::Start);
+            badge.set_hexpand(false);
             badge.set_valign(Align::Center);
             badge.set_size_request(30, 30);
 
@@ -269,15 +272,15 @@ fn build_ui(app: &Application, initial_tab: PageId) {
 
             let text = Label::new(Some(meta.title));
             text.add_css_class("nav-label");
-            text.set_halign(Align::Start);
-            text.set_xalign(0.0);
             text.set_hexpand(true);
+            text.set_halign(Align::Fill);
+            text.set_xalign(0.0);
             text.set_wrap(false);
             text.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
-            row.append(&badge);
-            row.append(&text);
-            btn.set_child(Some(&row));
+            row_box.append(&badge);
+            row_box.append(&text);
+            btn.set_child(Some(&row_box));
 
             let id = meta.id;
             let stack_c = stack.clone();

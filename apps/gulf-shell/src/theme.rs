@@ -63,12 +63,12 @@ fn accent_palette(accent: &str) -> (&'static str, &'static str, &'static str, &'
     }
 }
 
-fn dock_metrics(dock_size: &str) -> (i32, i32, i32, i32, &'static str) {
-    // (dock_min_h, hit_target, pill_min_h, dock_radius, dock_pad)
+fn dock_metrics(dock_size: &str) -> (i32, i32, i32, &'static str) {
+    // (dock_min_h, hit_target, dock_radius, dock_pad)
     match dock_size {
-        "compact" => (52, 40, 36, 18, "6px 12px"),
-        "large" => (68, 52, 44, 22, "8px 16px"),
-        _ => (60, 46, 40, 20, "7px 14px"),
+        "compact" => (40, 34, 14, "3px 8px"),
+        "large" => (56, 46, 18, "5px 12px"),
+        _ => (48, 40, 16, "4px 10px"),
     }
 }
 
@@ -82,7 +82,7 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
     let is_dark = resolve_is_dark(&cfg.theme_mode);
     let is_tinted = cfg.glass_style.eq_ignore_ascii_case("tinted");
     let (accent, accent_hover, accent_soft, accent_border) = accent_palette(&cfg.accent_color);
-    let (dock_h, hit_min, pill_h, dock_r, dock_pad) = dock_metrics(&cfg.dock_size);
+    let (dock_h, hit_min, dock_r, dock_pad) = dock_metrics(&cfg.dock_size);
 
     let dock_bg = if is_dark {
         if is_tinted {
@@ -94,6 +94,12 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
         "rgba(236, 243, 246, 0.84)"
     } else {
         "rgba(236, 243, 246, 0.66)"
+    };
+
+    let outer_pill_hover = if is_dark {
+        "rgba(30, 41, 59, 0.88)"
+    } else {
+        "rgba(255, 255, 255, 0.80)"
     };
 
     let inner_pill_bg = if is_dark {
@@ -153,7 +159,10 @@ pub fn apply_appearance_css(cfg: &AppearanceConfig) {
 
     let mut css = format!(
         r#"
-/* Unified Dock, Status Capsule & Popups */
+/* Outer Frosted-Glass Shelf Pills, Slim Center Dock, Status Capsule & Popups */
+button#shortcuts-pill,
+button#gulf-ai-pill,
+button.shelf-outer-pill,
 #dock-pill,
 #status-pill,
 .glass-card,
@@ -168,10 +177,17 @@ tooltip {{
     color: {fg_primary};
 }}
 
+button#shortcuts-pill:hover,
+button#gulf-ai-pill:hover,
+button.shelf-outer-pill:hover,
+#status-pill:hover {{
+    background-color: {outer_pill_hover};
+    background-image: none;
+    border-color: {accent_border};
+    color: {fg_primary};
+}}
+
 /* Inner Dock & Status Buttons (NO GTK default white background bleed) */
-button#shortcuts-pill,
-button#gulf-ai-pill,
-button.dock-pill-btn,
 button.dock-launcher-btn,
 button.status-lang-btn {{
     background-color: {inner_pill_bg};
@@ -183,16 +199,13 @@ button.status-lang-btn {{
 
 button#shortcuts-pill label,
 button#gulf-ai-pill label,
-button.dock-pill-btn label,
+button.shelf-outer-pill label,
 button.dock-launcher-btn label,
 button.status-lang-btn label,
 button.status-segment-btn label {{
     color: {fg_primary};
 }}
 
-button#shortcuts-pill:hover,
-button#gulf-ai-pill:hover,
-button.dock-pill-btn:hover,
 button.dock-launcher-btn:hover,
 button.status-lang-btn:hover {{
     background-color: {inner_pill_hover};
@@ -277,7 +290,6 @@ tooltip label,
 }}
 
 /* Hover states on cards/overlays */
-#status-pill:hover,
 button.shortcut-action-btn:hover,
 button.shortcut-sub-btn:hover,
 button.clip-item-btn:hover,
@@ -312,7 +324,7 @@ button.followalong-action-btn:hover,
 /* Active & Accent Highlights */
 button#shortcuts-pill.pill-active,
 button#gulf-ai-pill.pill-active,
-button.dock-pill-btn.pill-active,
+button.shelf-outer-pill.pill-active,
 button.dock-launcher-btn.pill-active,
 #status-pill.pill-active,
 button.dock-item-btn.dock-focused,
@@ -389,7 +401,7 @@ button.ai-send-btn:hover {{
     border-color: {border_col};
 }}
 
-/* Unified Dock Sizing */
+/* Slim Icon-Forward Dock Sizing */
 #dock-pill {{
     min-height: {dock_h}px;
     padding: {dock_pad};
@@ -402,8 +414,9 @@ button.dock-item-btn {{
 }}
 button#shortcuts-pill,
 button#gulf-ai-pill,
-button.dock-pill-btn {{
-    min-height: {pill_h}px;
+button.shelf-outer-pill,
+#status-pill {{
+    min-height: 42px;
 }}
 "#
     );

@@ -380,78 +380,91 @@ pub fn build_page(
     let active_wp = Rc::new(RefCell::new(appearance.wallpaper_path.clone()));
 
     {
+        let wp_loaded = Rc::new(Cell::new(false));
         let grid_c = wp_grid.clone();
         let empty_c = wp_empty.clone();
         let btns_c = wp_buttons.clone();
         let active_c = active_wp.clone();
         let toast_c = toast.clone();
 
-        state::spawn_bg(list_wallpapers, move |items| {
-            if items.is_empty() {
-                empty_c.set_text("No built-in wallpapers found. Use + Custom Image to pick one.");
-                empty_c.set_visible(true);
+        scroll.connect_map(move |_| {
+            if wp_loaded.replace(true) {
                 return;
             }
-            empty_c.set_visible(false);
-            let current = active_c.borrow().clone();
+            let grid_c = grid_c.clone();
+            let empty_c = empty_c.clone();
+            let btns_c = btns_c.clone();
+            let active_c = active_c.clone();
+            let toast_c = toast_c.clone();
 
-            for (name, path) in items {
-                let path_str = path.to_string_lossy().to_string();
-                let btn = Button::new();
-                btn.add_css_class("wallpaper-tile");
-                let is_sel = current.as_deref() == Some(path_str.as_str())
-                    || (current.is_none() && name == "Gulf Default");
-                set_css_flag(&btn, "selected", is_sel);
+            state::spawn_bg(list_wallpapers, move |items| {
+                if items.is_empty() {
+                    empty_c.set_text("No built-in wallpapers found. Use + Custom Image to pick one.");
+                    empty_c.set_visible(true);
+                    return;
+                }
+                empty_c.set_visible(false);
+                let current = active_c.borrow().clone();
 
-                let tile_box = GtkBox::new(Orientation::Vertical, 5);
-                let frame = GtkBox::new(Orientation::Vertical, 0);
-                frame.add_css_class("wallpaper-thumb-frame");
-                frame.set_overflow(Overflow::Hidden);
+                for (name, path) in items {
+                    let path_str = path.to_string_lossy().to_string();
+                    let btn = Button::new();
+                    btn.add_css_class("wallpaper-tile");
+                    let is_sel = current.as_deref() == Some(path_str.as_str())
+                        || (current.is_none() && name == "Gulf Default");
+                    set_css_flag(&btn, "selected", is_sel);
 
-                let pic = match gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 320, 180, true) {
-                    Ok(pb) => {
-                        let tex = gtk4::gdk::Texture::for_pixbuf(&pb);
-                        Picture::for_paintable(&tex)
-                    }
-                    Err(_) => Picture::for_filename(&path),
-                };
-                pic.set_content_fit(ContentFit::Cover);
-                pic.set_can_shrink(true);
-                pic.set_size_request(160, 90);
-                frame.append(&pic);
+                    let tile_box = GtkBox::new(Orientation::Vertical, 5);
+                    let frame = GtkBox::new(Orientation::Vertical, 0);
+                    frame.add_css_class("wallpaper-thumb-frame");
+                    frame.set_overflow(Overflow::Hidden);
 
-                let cap = Label::new(Some(&name));
-                cap.add_css_class("setting-subtitle");
-                cap.set_halign(Align::Center);
-                cap.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                cap.set_max_width_chars(20);
+                    let pic =
+                        match gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 320, 180, true) {
+                            Ok(pb) => {
+                                let tex = gtk4::gdk::Texture::for_pixbuf(&pb);
+                                Picture::for_paintable(&tex)
+                            }
+                            Err(_) => Picture::for_filename(&path),
+                        };
+                    pic.set_content_fit(ContentFit::Cover);
+                    pic.set_can_shrink(true);
+                    pic.set_size_request(160, 90);
+                    frame.append(&pic);
 
-                tile_box.append(&frame);
-                tile_box.append(&cap);
-                btn.set_child(Some(&tile_box));
+                    let cap = Label::new(Some(&name));
+                    cap.add_css_class("setting-subtitle");
+                    cap.set_halign(Align::Center);
+                    cap.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    cap.set_max_width_chars(20);
 
-                let btns_click = btns_c.clone();
-                let active_click = active_c.clone();
-                let toast_click = toast_c.clone();
-                let chosen = path_str.clone();
-                btn.connect_clicked(move |_| {
-                    let mut cfg = state::load_appearance_config();
-                    cfg.wallpaper_path = Some(chosen.clone());
-                    *active_click.borrow_mut() = Some(chosen.clone());
-                    for (bp, b) in btns_click.borrow().iter() {
-                        set_css_flag(b, "selected", *bp == chosen);
-                    }
-                    if let Err(err) = state::save_appearance_config(&cfg) {
-                        toast_click.show_error(&err);
-                        return;
-                    }
-                    let chosen_bg = chosen.clone();
-                    state::spawn_bg(move || apply_wallpaper_fallback(&chosen_bg), |_| {});
-                });
+                    tile_box.append(&frame);
+                    tile_box.append(&cap);
+                    btn.set_child(Some(&tile_box));
 
-                grid_c.insert(&btn, -1);
-                btns_c.borrow_mut().push((path_str, btn));
-            }
+                    let btns_click = btns_c.clone();
+                    let active_click = active_c.clone();
+                    let toast_click = toast_c.clone();
+                    let chosen = path_str.clone();
+                    btn.connect_clicked(move |_| {
+                        let mut cfg = state::load_appearance_config();
+                        cfg.wallpaper_path = Some(chosen.clone());
+                        *active_click.borrow_mut() = Some(chosen.clone());
+                        for (bp, b) in btns_click.borrow().iter() {
+                            set_css_flag(b, "selected", *bp == chosen);
+                        }
+                        if let Err(err) = state::save_appearance_config(&cfg) {
+                            toast_click.show_error(&err);
+                            return;
+                        }
+                        let chosen_bg = chosen.clone();
+                        state::spawn_bg(move || apply_wallpaper_fallback(&chosen_bg), |_| {});
+                    });
+
+                    grid_c.insert(&btn, -1);
+                    btns_c.borrow_mut().push((path_str, btn));
+                }
+            });
         });
     }
 

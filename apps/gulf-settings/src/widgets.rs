@@ -107,6 +107,7 @@ impl FloatingToast {
 pub fn make_page_scroll() -> ScrolledWindow {
     let scroll = ScrolledWindow::new();
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_overlay_scrolling(true);
     scroll.set_propagate_natural_height(false);
     scroll.set_propagate_natural_width(false);
     scroll.set_min_content_width(0);
